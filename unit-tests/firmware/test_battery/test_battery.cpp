@@ -9,20 +9,21 @@ void tearDown() {}
 
 // ---- voltage -> percent (BATTERY_OCV_TABLE) ------------------------------------
 void test_table_points() {
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 100.0f, batteryVoltageToPercent(3.400f));
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 50.0f,  batteryVoltageToPercent(3.260f));
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 30.0f,  batteryVoltageToPercent(3.220f));
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 20.0f,  batteryVoltageToPercent(3.200f));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 100.0f, batteryVoltageToPercent(3.200f));   // our full battery
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 50.0f,  batteryVoltageToPercent(3.091f));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 30.0f,  batteryVoltageToPercent(3.060f));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 20.0f,  batteryVoltageToPercent(3.044f));
     TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f,   batteryVoltageToPercent(2.500f));
 }
 
 void test_interpolates_between_points() {
-    // halfway between 3.210 V (25 %) and 3.220 V (30 %)
-    TEST_ASSERT_FLOAT_WITHIN(0.05f, 27.5f, batteryVoltageToPercent(3.215f));
+    // halfway between 3.052 V (25 %) and 3.060 V (30 %)
+    TEST_ASSERT_FLOAT_WITHIN(0.05f, 27.5f, batteryVoltageToPercent(3.056f));
 }
 
 void test_clamped_outside_table() {
     TEST_ASSERT_EQUAL_FLOAT(100.0f, batteryVoltageToPercent(3.65f));   // charging
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, batteryVoltageToPercent(3.30f));   // above full (3.3 V supply)
     TEST_ASSERT_EQUAL_FLOAT(0.0f,   batteryVoltageToPercent(2.0f));
 }
 
@@ -66,9 +67,9 @@ static BatteryStatus statusAt(float batteryV) {
 }
 
 void test_status_levels() {
-    TEST_ASSERT_EQUAL(BatteryStatus::Ok,       statusAt(3.30f));
-    TEST_ASSERT_EQUAL(BatteryStatus::Low,      statusAt(3.10f));
-    TEST_ASSERT_EQUAL(BatteryStatus::Critical, statusAt(2.90f));
+    TEST_ASSERT_EQUAL(BatteryStatus::Ok,       statusAt(3.20f));
+    TEST_ASSERT_EQUAL(BatteryStatus::Low,      statusAt(3.00f));
+    TEST_ASSERT_EQUAL(BatteryStatus::Critical, statusAt(2.80f));
     TEST_ASSERT_EQUAL(BatteryStatus::Empty,    statusAt(2.60f));
 }
 

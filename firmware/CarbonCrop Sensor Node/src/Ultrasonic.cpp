@@ -8,6 +8,10 @@
     ((unsigned long)(2.0f * HCSR04_MAX_DISTANCE_CM / 100.0f /                \
                      hcsr04SpeedOfSoundMps(0.0f) * 1e6f) + 2000UL)
 
+static unsigned long s_lastEchoUs = 0;
+
+unsigned long ultrasonicLastEchoUs() { return s_lastEchoUs; }
+
 void ultrasonicBegin() {
     pinMode(PIN_ULTRASONIC_POWER, OUTPUT);
     pinMode(PIN_ULTRASONIC_TRIG, OUTPUT);
@@ -41,6 +45,7 @@ float ultrasonicReadCm(float temperatureC) {
     digitalWrite(PIN_ULTRASONIC_TRIG, LOW);
 
     unsigned long echoUs = pulseIn(PIN_ULTRASONIC_ECHO, HIGH, HCSR04_ECHO_TIMEOUT_US);
+    s_lastEchoUs = echoUs;
     if (echoUs == 0) return NAN;   // timeout, no echo
 
     // cm = us * (m/s) * 1e-4 / 2   (round trip -> one way)

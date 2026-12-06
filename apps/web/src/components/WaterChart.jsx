@@ -84,8 +84,9 @@ export default function WaterChart({ series, phases = [], compact = false }) {
           <text x={pad.l - 6} y={y(DRY_LINE_CM) + 4} fill={DANGER}>{DRY_LINE_CM}</text>
           <text x={pad.l - 6} y={y(vMax) + 4}>{Math.round(vMax)}</text>
           <text x={pad.l - 6} y={y(vMin) + 4}>{Math.round(vMin)}</text>
-          <text x={pad.l} y={H - 8} textAnchor="start">{fmt.shortDate(t0)}</text>
-          <text x={W - pad.r} y={H - 8}>{fmt.shortDate(t1)}</text>
+          {/* under 2 days of data: dates alone would be the same, so show the time too */}
+          <text x={pad.l} y={H - 8} textAnchor="start">{t1 - t0 < 2 * 86_400_000 ? fmt.dateTime(t0) : fmt.shortDate(t0)}</text>
+          <text x={W - pad.r} y={H - 8}>{t1 - t0 < 2 * 86_400_000 ? fmt.dateTime(t1) : fmt.shortDate(t1)}</text>
         </g>
       )}
 

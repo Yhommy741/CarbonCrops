@@ -51,12 +51,15 @@
 // Capacity is for reference / runtime estimates only: SoC comes from the voltage.
 #define BATTERY_CAPACITY_MAH  30000UL
 #define BATTERY_CHARGE_V    3.65f   // charger end voltage (reads high while charging)
-#define BATTERY_LOW_V       3.20f   // ~20 %: report low battery
-#define BATTERY_CRITICAL_V  3.00f   // ~10 %: skip LoRa TX, sleep longer
-#define BATTERY_EMPTY_V     2.80f   // ~5 %: stop, protect the cell (BMS cut-off ~2.5 V)
+#define BATTERY_LOW_V       3.044f  // 20 %: report low battery
+#define BATTERY_CRITICAL_V  2.889f  // 10 %: skip LoRa TX, sleep longer
+#define BATTERY_EMPTY_V     2.733f  // 5 %: stop, protect the cell (BMS cut-off ~2.5 V)
 
 // ---- OCV -> SoC lookup table (rested cell, ~25 °C) --------------------------------
-// Typical LiFePO4 open-circuit voltage, every 5 %. Sorted high -> low voltage.
+// Project scale: 3.20 V = 100 % (our full battery), 2.50 V = 0 % (BMS cut-off).
+// The typical LiFePO4 curve shape (3.40 V full) squeezed into 2.50-3.20 V:
+//   v = 2500 + (v_typical - 2500) * 700 / 900   [mV]
+// Every 5 %. Sorted high -> low voltage.
 // Values in mV so the table is exact; replace with your cell's datasheet curve
 // if you have it. Above the first row = 100 %, below the last = 0 %.
 // (A table can't be a #define, so this one stays a constexpr array.)
@@ -66,27 +69,27 @@ struct BatteryOcvPoint {
 };
 
 constexpr BatteryOcvPoint BATTERY_OCV_TABLE[] = {
-    {3400, 100},
-    {3375,  95},
-    {3350,  90},
-    {3335,  85},
-    {3320,  80},
-    {3310,  75},
-    {3300,  70},
-    {3285,  65},
-    {3270,  60},
-    {3265,  55},
-    {3260,  50},
-    {3255,  45},
-    {3250,  40},
-    {3235,  35},
-    {3220,  30},
-    {3210,  25},
-    {3200,  20},
-    {3150,  15},
-    {3000,  10},
-    {2800,   5},
-    {2500,   0},
+    {3200,  100},
+    {3181,   95},
+    {3161,   90},
+    {3149,   85},
+    {3138,   80},
+    {3130,   75},
+    {3122,   70},
+    {3111,   65},
+    {3099,   60},
+    {3095,   55},
+    {3091,   50},
+    {3087,   45},
+    {3083,   40},
+    {3072,   35},
+    {3060,   30},
+    {3052,   25},
+    {3044,   20},
+    {3006,   15},
+    {2889,   10},
+    {2733,    5},
+    {2500,    0},
 };
 
 #define BATTERY_OCV_TABLE_LEN \

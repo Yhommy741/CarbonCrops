@@ -33,10 +33,20 @@
 #define PIN_E220_M1   33
 #define PIN_E220_AUX  34
 
-// ---- GPS module (UART) on Serial1 -------------------------------------------
+// ---- GPS module: u-blox NEO-M8N (UART) on Serial1 ---------------------------
 // GPS VCC is switched by a MOSFET on PIN_FET_GPS (see Power.h).
 #define PIN_GPS_RX  18   // GPS TX -> ESP32 RX1
 #define PIN_GPS_TX  19   // GPS RX <- ESP32 TX1
+#define GPS_BAUD    9600 // NEO-M8N factory default (NMEA, $GNRMC)
+
+// ---- RTC module: DS3231MZ+ (I2C, address 0x68) ------------------------------
+// VCC from 3.3 V (always on) + coin cell on VBAT keeps the time while the
+// node is unpowered. SDA/SCL need pull-ups (4.7 kΩ) if the board has none.
+#define PIN_RTC_SDA  22
+#define PIN_RTC_SCL  21
+// INT/SQW: Alarm 1 output, open drain, active LOW. Wakes the ESP32 from deep
+// sleep (ext0). Needs an external pull-up to 3.3 V (~10 kΩ): GPIO35 has none.
+#define PIN_RTC_SQW  35
 
 // ---- Power switches (MOSFET gates, HIGH = module on) ------------------------
 // Held LOW through deep sleep (gpio_hold_en), so the modules stay off.

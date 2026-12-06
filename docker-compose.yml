@@ -26,6 +26,7 @@ services:
       - ./services/database/migrations/005_planting_activity.sql:/docker-entrypoint-initdb.d/06_planting_activity.sql:ro
       - ./services/database/migrations/006_harvest_amount.sql:/docker-entrypoint-initdb.d/07_harvest_amount.sql:ro
       - ./services/database/migrations/007_push_notifications.sql:/docker-entrypoint-initdb.d/08_push_notifications.sql:ro
+      - ./services/database/migrations/008_power_log.sql:/docker-entrypoint-initdb.d/09_power_log.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 5s

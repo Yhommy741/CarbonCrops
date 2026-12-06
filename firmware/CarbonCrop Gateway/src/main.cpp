@@ -111,6 +111,17 @@ static void flushOutbox() {
         outHead = (outHead + 1) % OUTBOX_SIZE;
         outCount--;
     }
+
+    // Power logger summaries (PowerLogger.h), oldest first
+    char pwr[320];
+    while (mqtt.connected() && powerlog::nextReport(pwr, sizeof(pwr))) {
+        if (!mqtt.publish(MQTT_TOPIC_POWER, pwr, false)) {
+            Serial.println(F("[MQTT] power summary publish failed, will retry"));
+            return;
+        }
+        Serial.println(F("[MQTT] power summary published"));
+        powerlog::reportSent();
+    }
 }
 
 // Non-blocking: called every loop, retries at most every MQTT_RETRY_MS
@@ -177,10 +188,6 @@ static void parseBuffer() {
             outboxPush(pkt);
             digitalWrite(PIN_STATUS_LED, LOW);
             dropBytes(PKT_SIZE);
-        } else if (pkt.version != ccp::VERSION) {
-            Serial.printf("[RX] packet version %u, gateway expects %u - reflash both "
-                          "the node and the gateway\n", pkt.version, ccp::VERSION);
-            dropBytes(1);
         } else {
             Serial.println(F("[RX] bad CRC / header - resyncing"));
             dropBytes(1);   // header was a false match, search again
@@ -209,8 +216,12 @@ void setup() {
         Serial.printf("E220: channel set to %u (%.3f MHz) and saved\n",
                       E220_CHANNEL, E220_BASE_FREQ_MHZ + E220_CHANNEL);
     }
+    if (!lora.clearKey()) Serial.println(F("E220: clearing the encryption key failed"));
     E220::Registers reg;
     if (lora.readConfig(reg)) E220::printConfig(Serial, reg, E220_BASE_FREQ_MHZ);
+
+    // The module doesn't start receiving until it has sent once (E220.h)
+    if (!lora.kickstart()) Serial.println(F("E220: kickstart send failed"));
 
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
@@ -237,8 +248,10 @@ void loop() {
     parseBuffer();
 
     if (rxLen > 0 && millis() - lastByteMs > RX_GAP_TIMEOUT_MS) {
-        Serial.printf("[RX] incomplete packet (%u bytes) dropped\n",
-                      (unsigned)rxLen);
+        // a lone '\n' is a node's E220 kickstart byte (E220.h), not an error
+        if (!(rxLen == 1 && rxBuf[0] == '\n'))
+            Serial.printf("[RX] incomplete packet (%u bytes) dropped\n",
+                          (unsigned)rxLen);
         rxLen = 0;
     }
 

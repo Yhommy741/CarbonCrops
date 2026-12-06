@@ -16,7 +16,8 @@
 // Changes ~0.6 m/s per °C (~0.17 %/°C): a 10 °C error gives ~1.7 cm at 1 m.
 // Set to the expected air temperature at the field, or pass a measured value
 // to ultrasonicReadCm() once a temperature sensor is added.
-#define HCSR04_TEMPERATURE_C  30.0f
+// 27.1 °C = T^ from the field measurements (report).
+#define HCSR04_TEMPERATURE_C  27.1f
 
 // Speed of sound in air [m/s] at temperature tempC [°C]
 // (a function can't be a #define value, so this stays constexpr)
@@ -29,8 +30,10 @@ constexpr float hcsr04SpeedOfSoundMps(float tempC) {
 #define HCSR04_WARMUP_MS      500UL   // after power on, before the first reading
 
 // ---- Valid range ----------------------------------------------------------------
-// Readings outside this window are returned as NAN (no echo / blind zone)
-#define HCSR04_MIN_DISTANCE_CM  20.0f    // JSN-SR04T blind zone (HC-SR04: ~2 cm)
+// Readings outside this window are returned as NAN. No lower limit: the
+// blind zone filter is off, so readings closer than the sensor is rated for
+// (JSN-SR04T ~20 cm, HC-SR04 ~2 cm) are kept as they are.
+#define HCSR04_MIN_DISTANCE_CM  0.0f
 #define HCSR04_MAX_DISTANCE_CM  450.0f
 
 // ---- Calibration ------------------------------------------------------------------

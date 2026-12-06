@@ -16,6 +16,14 @@ Node N is stored as device_id NODE-000N. Readings are kept only for devices regi
 in the `devices` table (a device must belong to a paddy); others are logged and skipped.
 The packet's lat/lon also sets the GPS position of that device's paddy (farmers don't
 enter it in the app); 0, 0 means "no GPS fix" and is ignored.
+
+Topic:   carboncrops/gw/<gateway_id>/power   (gateway built with env:powerlog, lab test)
+Payload (one summary of the sensor node's supply, measured by the gateway's INA219):
+    {"gw": "GW-01", "boot": 123456, "idx": 3, "dur_s": 3600, "age_s": 12, "n": 359990,
+     "mAh": 1.234, "mWh": 4.567, "avg_mA": 1.234, "min_mA": 0.05, "max_mA": 131.2,
+     "avg_V": 3.301, "max_gap_ms": 15}
+    Stored in `power_log`; the period's end time = time received - age_s (the gateway
+    has no clock). A summary sent twice (same gw, boot, idx) is stored once.
 """
 
 import json
@@ -26,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 
 import paho.mqtt.client as mqtt
 
-from .db import engine
+from .db import engine, execute
 from .services.readings import LEVEL_MAX_CM, LEVEL_MIN_CM, save_readings, update_paddy_position
 
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
@@ -34,6 +42,7 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_USER = os.getenv("MQTT_USER") or None
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD") or None
 TOPIC = os.getenv("MQTT_TOPIC", "carboncrops/gw/+/water")
+POWER_TOPIC = os.getenv("MQTT_POWER_TOPIC", "carboncrops/gw/+/power")
 
 # Used when a packet has no "tz" (gateway firmware older than the tz field): Thailand, no DST
 DEFAULT_TZ = timezone(timedelta(hours=7))
@@ -90,6 +99,68 @@ def parse_packet(payload: bytes):
     return msg, readings
 
 
+def parse_power(payload: bytes, received: datetime):
+    """Power summary JSON -> row dict for store_power. received = local time it arrived.
+
+    Raises ValueError/KeyError/TypeError on bad input.
+    """
+    msg = json.loads(payload)
+    age_s = int(msg.get("age_s", 0))
+    if age_s < 0:
+        raise ValueError(f"age_s negative: {age_s}")
+    row = {
+        "gw": str(msg["gw"])[:32],
+        "boot": int(msg["boot"]),
+        "idx": int(msg["idx"]),
+        "end": (received - timedelta(seconds=age_s)).replace(microsecond=0),
+        "dur": int(msg["dur_s"]),
+        "n": int(msg["n"]),
+        "mah": float(msg["mAh"]),
+        "mwh": float(msg["mWh"]),
+        "avg_ma": float(msg["avg_mA"]),
+        "min_ma": float(msg["min_mA"]),
+        "max_ma": float(msg["max_mA"]),
+        "avg_v": float(msg["avg_V"]),
+        "gap": int(msg.get("max_gap_ms", 0)),
+    }
+    if row["dur"] <= 0 or row["n"] < 0:
+        raise ValueError(f"bad period: dur_s={row['dur']} n={row['n']}")
+    return row
+
+
+def store_power(conn, row):
+    """Save one power summary. Returns True if new, False if it was already stored."""
+    result = execute(
+        conn,
+        """INSERT IGNORE INTO power_log
+             (gateway_id, boot_id, period_idx, period_end, duration_s, samples, charge_mah,
+              energy_mwh, avg_ma, min_ma, max_ma, avg_v, max_gap_ms)
+           VALUES (:gw, :boot, :idx, :end, :dur, :n, :mah, :mwh, :avg_ma, :min_ma, :max_ma,
+                   :avg_v, :gap)""",
+        **row,
+    )
+    return result.rowcount == 1
+
+
+def on_power_message(message):
+    try:
+        row = parse_power(message.payload, datetime.now(DEFAULT_TZ).replace(tzinfo=None))
+    except (ValueError, KeyError, TypeError) as err:
+        log.warning("bad message on %s: %s (%r)", message.topic, err, message.payload[:200])
+        return
+    try:
+        with engine.begin() as conn:
+            new = store_power(conn, row)
+    except Exception:  # DB down etc.: log and keep the bridge alive
+        log.exception("could not save power summary from %s", row["gw"])
+        return
+    log.info(
+        "gw=%s power #%s (%s s, ended %s): %.3f mAh, %.3f mWh, avg %.3f mA, max %.1f mA%s",
+        row["gw"], row["idx"], row["dur"], row["end"], row["mah"], row["mwh"], row["avg_ma"],
+        row["max_ma"], "" if new else " (already stored)",
+    )
+
+
 def _float_or_none(value):
     try:
         return None if value is None else float(value)
@@ -101,8 +172,8 @@ def on_connect(client, userdata, flags, reason_code, properties):
     if reason_code.is_failure:
         log.error("MQTT connect failed: %s", reason_code)
         return
-    log.info("connected to %s:%s, subscribing to %s", MQTT_HOST, MQTT_PORT, TOPIC)
-    client.subscribe(TOPIC, qos=1)
+    log.info("connected to %s:%s, subscribing to %s and %s", MQTT_HOST, MQTT_PORT, TOPIC, POWER_TOPIC)
+    client.subscribe([(TOPIC, 1), (POWER_TOPIC, 1)])
 
 
 def store_packet(conn, msg, readings):
@@ -119,6 +190,9 @@ def store_packet(conn, msg, readings):
 
 
 def on_message(client, userdata, message):
+    if message.topic.endswith("/power"):
+        on_power_message(message)
+        return
     try:
         msg, readings = parse_packet(message.payload)
     except (ValueError, KeyError, TypeError) as err:

@@ -2,7 +2,7 @@
 // =============================================================================
 //  E220.h — minimal driver for EBYTE E220 LoRa UART modules (LLCC68)
 //  Header-only, shared by the gateway and the sensor node
-//  (both platformio.ini files add -I ../../shared/drivers).
+//  Each firmware keeps its own copy (the gateway has the same file).
 //
 //  Wiring (ESP32):
 //      E220 TXD -> ESP32 RX pin      E220 M0  -> GPIO
@@ -73,15 +73,16 @@ public:
         const uint8_t cmd[] = {0xC1, 0x00, 0x08};
         serial_.write(cmd, sizeof(cmd));
 
-        uint8_t resp[11];
+        uint8_t *resp = lastRx;
         size_t n = 0;
         uint32_t start = millis();
-        while (n < sizeof(resp) && millis() - start < 500) {
+        while (n < sizeof(lastRx) && millis() - start < 500) {
             if (serial_.available()) resp[n++] = serial_.read();
         }
+        lastRxLen = n;
         setMode(Normal);
 
-        if (n != sizeof(resp) || resp[0] != 0xC1 || resp[1] != 0x00 ||
+        if (n != sizeof(lastRx) || resp[0] != 0xC1 || resp[1] != 0x00 ||
             resp[2] != 0x08) {
             return false;
         }
@@ -138,7 +139,27 @@ public:
         return waitReady(5000);
     }
 
+    // Set the encryption key (06H-07H) to 0 so both ends use the same key.
+    // The key cannot be read back, so it is written on every boot: C2 =
+    // until power-off only, so it does not wear the module's flash.
+    bool clearKey() {
+        const uint8_t key[2] = {0x00, 0x00};
+        return writeRegisters(0x06, key, 2, false);
+    }
+
+    // The first frame after configuring goes wrong unless the module has
+    // sent once, and the gateway's module doesn't start receiving until it
+    // has sent once. Send one newline byte (the gateway ignores a lone one).
+    bool kickstart() {
+        const uint8_t b = 0x0A;   // '\n'
+        return send(&b, 1);
+    }
+
     HardwareSerial &serial() { return serial_; }
+
+    // Raw reply from the last readConfig() (for diagnostics)
+    uint8_t lastRx[11] = {0};
+    size_t  lastRxLen  = 0;
 
     // Print the register dump in a readable form.
     // baseFreqMHz: 850.125 for E220-900T, 410.125 for E220-400T.

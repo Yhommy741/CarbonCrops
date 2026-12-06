@@ -2,7 +2,7 @@
 // =============================================================================
 //  Radio.h — EBYTE E220 LoRa link of the sensor node (send only)
 //
-//  Wraps the shared E220 driver (shared/drivers/E220.h) on Serial2 with the
+//  Wraps the E220 driver (include/E220.h) on Serial2 with the
 //  pins from PinConfig.h and the channel from LoRaConfig.h. The module must
 //  be powered (powerLora(true)) and settled before radioBegin().
 // =============================================================================

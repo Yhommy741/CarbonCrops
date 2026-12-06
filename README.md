@@ -27,7 +27,7 @@ In AWD, farmers let the field dry out between irrigations instead of keeping it 
  Rice field                         Gateway                         Server (your PC or a VPS, in Docker)
 ┌──────────────┐   LoRa 922 MHz   ┌──────────────┐  WiFi / MQTT   ┌───────────┐   ┌─────────────┐   ┌───────┐
 │ Sensor node  │ ───────────────▶ │ ESP32 + E220 │ ─────────────▶ │ Mosquitto │──▶│ mqtt-bridge │──▶│ MySQL │
-│ ESP32 + E220 │  10 readings +   │              │  JSON message  │  :1883    │   │             │   │       │
+│ ESP32 + E220 │  6 readings +    │              │  JSON message  │  :1883    │   │             │   │       │
 │ + ultrasonic │  battery / hour  └──────────────┘                └───────────┘   └─────────────┘   └───┬───┘
 └──────────────┘                                                                                      │
                                                     Browser (phone/PC) ◀── Web app (React) ◀── API (FastAPI)
@@ -36,9 +36,9 @@ In AWD, farmers let the field dry out between irrigations instead of keeping it 
 | Part | Where | What it does |
 |---|---|---|
 | Sensor node | `firmware/CarbonCrop Sensor Node` | Wakes every 10 min to measure the water level with an ultrasonic sensor, sends the 6 readings + GPS + battery % in one LoRa packet every hour, and deep-sleeps in between |
-| Gateway | `firmware/CarbonCrop Gateway` | Receives LoRa packets and publishes each one to Mosquitto over WiFi |
+| Gateway | `firmware/CarbonCrop Gateway` | Receives LoRa packets and publishes each one to Mosquitto over WiFi. With an INA219 connected it also measures the sensor node's current (lab power test, 7.5) |
 | Mosquitto | `services/mosquitto` | MQTT broker: the gateway sends its data here |
-| mqtt-bridge | `services/api/app/mqtt_bridge.py` | Reads messages from Mosquitto and saves them in `sensor_readings` |
+| mqtt-bridge | `services/api/app/mqtt_bridge.py` | Reads messages from Mosquitto and saves them in `sensor_readings` (and power summaries in `power_log`) |
 | MySQL | `services/database` | All data: users, paddies, crop calendars, readings, carbon credits |
 | API | `services/api` | FastAPI backend used by the web app |
 | Web app | `apps/web` | React PWA for farmers and the verifier |
@@ -68,10 +68,7 @@ CarbonCrops/
 ├── firmware/
 │   ├── CarbonCrop Gateway/      PlatformIO project: ESP32 LoRa gateway (LoRa → WiFi/MQTT)
 │   └── CarbonCrop Sensor Node/  PlatformIO project: ESP32 sensor node (ultrasonic + LoRa)
-│                                (both use the E220 LoRa driver in shared/drivers/E220.h)
-├── shared/
-│   ├── protocol/                LoRa packet format + radio settings shared by gateway and sensor node
-│   └── drivers/                 E220 LoRa driver shared by gateway and sensor node
+│                                (each has its own include/CarbonCropPacket.h, LoRaConfig.h, E220.h)
 ├── hardware/
 │   ├── mechanics/               Mechanical design (3D models, enclosures, mounts)
 │   └── electronics/             Electronic design (schematics, PCB, wiring)
@@ -199,6 +196,8 @@ When MySQL starts with an **empty** `services/database/data/` folder, it loads t
 5. `services/database/migrations/004_readings_paddy.sql`: adds `sensor_readings.paddy_id` (the paddy the sensor was in when it recorded) and lets `devices.paddy_id` be empty, so a sensor can move to a new paddy and deleting a paddy deletes its readings
 6. `services/database/migrations/005_planting_activity.sql`: adds the `planting` activity type (the crop start; sowing vs transplanting isn't asked any more)
 7. `services/database/migrations/006_harvest_amount.sql`: adds `farming_calendars.harvest_kg` (total kg harvested; the API works out kg/rai)
+8. `services/database/migrations/007_push_notifications.sql`: notifications go to the web app (Web Push): `push_subscriptions`, and the alert flags `devices.low_battery_alerted` / `low_water_alerted`
+9. `services/database/migrations/008_power_log.sql`: `power_log`, the gateway's power summaries of the sensor node (7.5)
 
 | Account | Role | Sees |
 |---|---|---|
@@ -229,6 +228,8 @@ docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops < servic
 docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops < services/database/migrations/004_readings_paddy.sql
 docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops < services/database/migrations/005_planting_activity.sql
 docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops < services/database/migrations/006_harvest_amount.sql
+docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops < services/database/migrations/007_push_notifications.sql
+docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops < services/database/migrations/008_power_log.sql
 ```
 
 ### 5.4 Old demo data (optional)
@@ -311,7 +312,7 @@ cd unit-tests/app
 
 ### 6.1 The path of one reading
 
-1. The **sensor node** takes one water-level reading every 10 minutes and sends the last 6, with its GPS position and battery %, in one LoRa packet every hour (binary, CRC-checked, format in `shared/protocol/CarbonCropPacket.h`).
+1. The **sensor node** takes one water-level reading every 10 minutes and sends the last 6, with its GPS position and battery %, in one LoRa packet every hour (binary, CRC-checked, format in `include/CarbonCropPacket.h` of each firmware).
 2. The **gateway** receives the packet, checks the CRC and publishes it as JSON to Mosquitto.
 3. The **mqtt-bridge** converts it and saves each reading in `sensor_readings`.
 4. The **web app** shows it on the paddy's water chart and uses it for AWD phase detection and the carbon calculation.
@@ -321,6 +322,7 @@ cd unit-tests/app
 | Topic | Payload |
 |---|---|
 | `carboncrops/gw/GW-01/water` | One message per LoRa packet (below) |
+| `carboncrops/gw/GW-01/power` | One power summary of the sensor node per minute (lab test, 7.5) |
 | `carboncrops/gw/GW-01/status` | `online` / `offline` (retained; `offline` is the last will, sent by the broker if the gateway disappears) |
 
 ```json
@@ -406,7 +408,7 @@ Both are **PlatformIO** projects for the **ESP32 DOIT DevKit V1** with an **EBYT
 
 From a terminal instead: `pio run -t upload -t monitor` inside the project folder.
 
-Both projects use the shared files in `shared/protocol/` (packet format, radio channel), and the E220 driver in `shared/drivers/E220.h`. **Reflash both devices after changing these**, or they won't understand each other.
+Each project has its own copy of the packet format and radio channel (`include/CarbonCropPacket.h`, `include/LoRaConfig.h`) and the E220 driver (`include/E220.h`), so each folder can be deployed on its own. **The copies in both projects must stay identical: change both, then reflash both devices**, or they won't understand each other.
 
 ### 7.2 Wiring (both boards)
 
@@ -419,19 +421,21 @@ Both projects use the shared files in `shared/protocol/` (packet format, radio c
 | AUX | GPIO34 |
 | VCC | Gateway: 3V3. Sensor node: 3V3 through a MOSFET switched by **GPIO14** |
 
-Radio: **922.125 MHz** (channel 72), inside Thailand's 920–925 MHz LoRa band. Both firmwares set the channel on the E220 at start-up. See `shared/protocol/LoRaConfig.h`.
+Radio: **922.125 MHz** (channel 72), inside Thailand's 920–925 MHz LoRa band. Both firmwares set the channel on the E220 at start-up. See `include/LoRaConfig.h` in each project.
 
 Sensor node only:
 
 | Part | ESP32 pin |
 |---|---|
 | Ultrasonic TRIG / ECHO / power | GPIO25 / GPIO26 / GPIO27 (VCC straight from the GPIO) |
-| GPS TX → / RX ← (Serial1) | GPIO18 / GPIO19 |
+| GPS TX → / RX ← (Serial1, 9600 baud NMEA) | GPIO18 / GPIO19 |
+| DS3231 RTC SDA / SCL | GPIO22 / GPIO21 |
+| DS3231 INT/SQW (alarm wake-up, needs an external pull-up) | GPIO35 |
 | GPS power MOSFET | GPIO13 |
 | E220 power MOSFET | GPIO14 |
 | Battery sense (100.4k / 56.7k divider) | GPIO36 (VP) |
 
-The MOSFET gates are **HIGH = module on**. They are held LOW during deep sleep, so the GPS and E220 draw nothing between sends. Gateway only: INA219 current sensor (lab power test) on **SDA GPIO21, SCL GPIO22**. Pin assignments are in each project's `include/PinConfig.h`.
+The MOSFET gates are **HIGH = module on**. They are held LOW during deep sleep, so the GPS and E220 draw nothing between sends. Gateway only: INA219 current sensor (lab power test, 7.5) on **SDA GPIO21, SCL GPIO22**. Pin assignments are in each project's `include/PinConfig.h`.
 
 ### 7.3 Sensor node settings
 
@@ -447,28 +451,71 @@ wake 6                     read battery (GPS and E220 still off, cell at rest)
                            -> deep sleep
 ```
 
-The packet being filled is kept in RTC memory, which survives deep sleep but not a power cut or reset. The awake time is subtracted from each sleep, so wakes stay 10 min apart. The LED blinks once on a reading wake and twice on a sending wake.
+**Wake-up:** before sleeping, the node sets DS3231 Alarm 1 to the next 10-minute clock time (xx:00, xx:10, ...); the alarm wakes the ESP32 on GPIO35. If the clock isn't valid yet, the ESP32 timer wakes it instead. The packet being filled is kept in RTC memory, which survives deep sleep but not a power cut or reset. The LED blinks once on a reading wake and twice on a sending wake.
 
-Code layout: `App.cpp` holds only the state machine; the hardware is in `Power.cpp` (MOSFETs, deep sleep), `Radio.cpp` (E220), `Gps.cpp`, `Rtc.cpp`, `Ultrasonic.cpp` and `Filter.cpp`. GPS and RTC are placeholders for now: fixed coordinates and the build-time clock.
+**Clock and position:** the time comes from the **DS3231** (stored in UTC) and is corrected from every **GPS** fix (NMEA RMC). Without a fix, the packet carries position 0, 0 and the DS3231 time.
 
-| File | Setting | Default | Notes |
-|---|---|---|---|
-| `include/NodeConfig.h` | `NODE_ID` | `1` | Unique per node. Becomes `NODE-0001` in the database |
-| | `NODE_LATITUDE` / `NODE_LONGITUDE` | Bangkok | Placeholder until a GPS module is added |
-| | `USE_DUMMY_DATA` | `true` | Sends fixed water levels (real timestamps) to test the LoRa link. Set `false` for real ultrasonic readings |
-| `include/AppConfig.h` | `APP_SAMPLES_PER_PACKET` | `6` | Samples per LoRa packet (1–6); the last one also reads the battery and GPS and sends |
-| | `APP_SAMPLE_INTERVAL_MS` | `600000` (10 min) | Time between wakes. For a bench test, use the commented-out 10 s line. Must be longer than one sample (~5.5 s) + `APP_MIN_SLEEP_MS`; checked at build time |
-| | `APP_MIN_SLEEP_MS` | `1000` | Shortest sleep, if a wake ran longer than the interval |
-| | `APP_GPS_TIMEOUT_MS` | `7000` | Longest wait for a GPS fix on the sending wake. Raise to ~60000 with a real GPS module |
-| | `APP_ULTRASONIC_READS` | `10` | Single ultrasonic readings per sample, then filtered into one water level |
-| | `APP_ULTRASONIC_READ_INTERVAL_MS` | `500` | Time between those readings |
-| | `APP_ULTRASONIC_FILTER` | `Mean` | Filter type (`Filter.h`: Mean / Median / TrimmedMean); `APP_ULTRASONIC_MIN_VALID` (5) valid readings needed |
-| `include/PipeConfig.h` | `PIPE_SENSOR_TO_GROUND_CM` | `50` | Distance from the sensor face down to the soil surface. Measure it after installing the pipe. Water level = this − measured distance |
-| `include/HCSR04.h` | `HCSR04_CAL_SCALE` / `HCSR04_CAL_OFFSET_CM` | `1` / `0` | Calibration of the filtered distance (two known distances with a ruler) |
-| | `HCSR04_TEMPERATURE_C`, range, warm-up | `30 °C`, 20–450 cm, 500 ms | Sensor constants |
-| `include/Battery.h` | divider, `BATTERY_CAL_*`, OCV table | 100.4k / 56.7k, 1S LiFePO4 3.2 V 30000 mAh | Battery voltage → SoC (5 % lookup table + interpolation), read once per packet. Low 3.20 V, critical 3.00 V, empty 2.80 V. Calibrate `BATTERY_CAL_*` with a multimeter |
+**Protection:** a hardware watchdog (`APP_WDT_TIMEOUT_S`, 15 s) resets the ESP32 if a call hangs, and that wake is then skipped. A wake that runs longer than `APP_MAX_AWAKE_MS` is stopped and the node sleeps; samples taken so far are kept.
 
-> **Clock:** there is no RTC module yet, so the node's clock starts from the firmware **build time**. It keeps running through deep sleep, but restarts from the build time after a reset or power cut. Timestamps are only right if you upload right after building. The ESP32's sleep clock can also drift by a few percent, so expect the time to wander until a DS3231 RTC is added.
+Code layout: `App.cpp` holds only the state machine; the hardware is in `Power.cpp` (MOSFETs, deep sleep), `Radio.cpp` (E220), `Gps.cpp`, `Rtc.cpp`, `Ultrasonic.cpp`, `Battery.cpp` and `Filter.cpp`.
+
+#### Water level
+
+```
+d = (331.3 + 0.606·T) / 2 · t · 10⁻⁴      distance [cm] from the echo time t [µs]
+h = H_s − d'                               water level [cm], d' = d × HCSR04_CAL_SCALE + HCSR04_CAL_OFFSET_CM
+  = −(331.3 + 0.606·T) / 2 · t + H_s       (with no calibration)
+```
+
+| Symbol | Meaning | Setting |
+|---|---|---|
+| `h` | Water level from the soil surface: `+` above, `−` below | Sent in the packet (mm) |
+| `H_s` | Sensor face to the soil surface | `PIPE_SENSOR_TO_GROUND_CM` in `include/PipeConfig.h`: **28.915 cm** (measured). Measure it again after installing in the field |
+| `T` | Air temperature | `HCSR04_TEMPERATURE_C` in `include/HCSR04.h`: **27.1 °C** (measured) |
+| `t` | Echo time, there and back | Measured by `Ultrasonic.cpp` |
+
+A reading is invalid only when there is no echo or `d` > 450 cm. **There is no lower limit** (`HCSR04_MIN_DISTANCE_CM = 0`). The sensor's own blind zone still exists (JSN-SR04T ~20 cm, HC-SR04 ~2 cm): inside it the reading is wrong rather than missing. With `H_s` = 28.915 cm and a JSN-SR04T, levels above about +9 cm are unreliable. The node prints every reading as `[Ultrasonic] #1 echo ... us = ... cm`, or `no echo`.
+
+#### Battery
+
+Read once per packet through a **100.4k / 56.7k divider** on GPIO36 (`include/Battery.h`). The % uses the project's scale: **3.20 V = 100 %** (the full battery) down to **2.50 V = 0 %** (BMS cut-off), with the LiFePO4 curve shape in between. Anything above 3.20 V (e.g. a 3.3 V power supply) is 100 %.
+
+| Voltage | 3.20 V | 3.15 V | 3.10 V | 3.06 V | 3.044 V | 2.889 V | 2.733 V | 2.50 V |
+|---|---|---|---|---|---|---|---|---|
+| % | 100 | 85 | 60 | **30** (app alert) | 20 (LOW) | 10 (CRITICAL) | 5 (EMPTY) | 0 |
+
+**Calibrate before field use:** the ESP32 ADC can be ~0.1 V off, which matters on this flat curve. Measure the battery with a multimeter, compare with the node's `[Battery] x.xxx V` line and set `BATTERY_CAL_OFFSET_V` (and `BATTERY_CAL_SCALE` from two voltages).
+
+#### Settings
+
+`APP_BENCH_TEST` in `include/AppConfig.h` switches between the field settings and a quick bench test:
+
+| File | Setting | Field (`APP_BENCH_TEST 0`) | Bench test (`1`) | Notes |
+|---|---|---|---|---|
+| `include/AppConfig.h` | `APP_SAMPLES_PER_PACKET` | 6 | 6 | Samples per LoRa packet (1–10); the last one also reads the battery and GPS and sends |
+| | `APP_SAMPLE_INTERVAL_MS` | 10 min | 6 s | Time between wakes, so a packet every hour (field) or every 36 s (bench) |
+| | `APP_GPS_TIMEOUT_MS` | 60 s | 1 s | Longest wait for a GPS fix on the sending wake (bench: usually no fix, sent as 0, 0) |
+| | `APP_MAX_AWAKE_MS` | 120 s | 5 s | Longest wake; must be shorter than the interval |
+| | `APP_ULTRASONIC_READS` / `_READ_INTERVAL_MS` / `_MIN_VALID` | 10 / 500 ms / 5 | 3 / 100 ms / 2 | Readings per sample, time between them, valid readings needed |
+| | `APP_LORA_SEND_MS` | 10 s | 3 s | Time reserved for the E220 in the build-time check of a sending wake |
+| | `APP_ULTRASONIC_FILTER` | Mean | Mean | `Filter.h`: Mean / Median / TrimmedMean |
+| `include/NodeConfig.h` | `NODE_ID` | `1` | | Unique per node. Becomes `NODE-0001` in the database |
+| | `USE_DUMMY_DATA` | `false` | | `true` sends fixed water levels (real timestamps) to test only the LoRa link |
+| | `RTC_SET_FROM_BUILD_TIME` | `0` | | `1` sets the DS3231 to the build time on every power-on/reset (below) |
+| `include/HCSR04.h` | `HCSR04_CAL_SCALE` / `HCSR04_CAL_OFFSET_CM` | `1` / `0` | | Distance calibration (two known distances with a ruler) |
+
+The build stops with a clear message if the timing doesn't fit (e.g. a sending wake longer than the interval).
+
+> **Before installing in the field:** `APP_BENCH_TEST 0`, `RTC_SET_FROM_BUILD_TIME 0`, `USE_DUMMY_DATA false`, the measured `H_s`, and the battery calibration. The bench settings also make the node use far more power, so a power test (7.5) must use the field settings.
+
+**Setting the clock without GPS:** if the DS3231 has the wrong time and the node can't get a GPS fix (indoors), set `RTC_SET_FROM_BUILD_TIME 1`, then build **clean** and upload, so the build time is the upload time:
+
+```
+pio run -t clean
+pio run -t upload
+```
+
+The node prints `[RTC] set to build time ...`. Then set it back to `0` and upload again: with `1`, every reset (also a watchdog reset) puts the clock back to the build time.
 
 ### 7.4 Gateway settings
 
@@ -482,6 +529,7 @@ Code layout: `App.cpp` holds only the state machine; the hardware is in `Power.c
 #define MQTT_PORT     1883
 #define MQTT_USER     ""                    // empty = no MQTT login (local development)
 #define MQTT_PASSWORD ""
+#define GSHEET_URL    ""                    // power logger to Google Sheets (7.5); empty = off
 ```
 
 **`MQTT_HOST`** is the address of the computer or VPS that runs Mosquitto, not `localhost` (on the ESP32 that means the ESP32 itself).
@@ -494,14 +542,12 @@ Code layout: `App.cpp` holds only the state machine; the hardware is in `Power.c
 
 **After uploading** you can unplug the gateway from the computer and power it from any USB charger or power bank. The machine running Docker (your PC or the VPS) must be on.
 
-**Power logger (lab test):** to measure the sensor node's current, connect an INA219 to the gateway (SDA GPIO21, SCL GPIO22) with the node's supply running through it. Then upload the `powerlog` build: `pio run -e powerlog -t upload`. The gateway then also prints a CSV line `Time_s,Voltage_V,Current_mA,Power_mW` every 100 ms. The normal build (`pio run -t upload`) leaves the logger out.
-
 Serial monitor output when everything works:
 
 ```
 [WiFi] connected, IP 10.61.x.x
 [MQTT] connecting to 10.61.6.44:1883 ... ok
-[RX] node=1 seq=12  79 bytes
+[RX] node=1 seq=12  56 bytes
 [MQTT] published node=1 seq=12 (0 waiting)
 ```
 
@@ -512,6 +558,72 @@ Serial monitor output when everything works:
 | `failed (state 5)` | Broker requires a login: set `MQTT_USER` / `MQTT_PASSWORD` |
 | `E220: AUX stays LOW` | Check E220 power and wiring |
 | No `[RX]` lines | Sensor node off, out of range, or on a different channel |
+
+### 7.5 Power logger (lab test of the sensor node)
+
+The gateway can measure how much power the sensor node uses, while it keeps receiving LoRa as usual. It's on in the normal gateway build; without an INA219 the gateway prints `[PWR] ERROR: INA219 not found` once and works as usual.
+
+**Wiring** (connect it **before** powering the gateway: the INA219 is looked for once, at start-up):
+
+| INA219 pin | Connect to |
+|---|---|
+| VCC / GND | Gateway 3V3 / GND |
+| SDA / SCL | Gateway GPIO21 / GPIO22 |
+| VIN+ | **+** of the sensor node's power source (battery or power supply) |
+| VIN− | The sensor node's **+** input |
+
+The gateway GND, the INA219 GND and the node's power source **−** must be connected together.
+
+**What it does:** reads voltage and current every **10 ms** (range 2 A, 0.1 mA resolution) and
+
+- prints a CSV row `Time_ms,Voltage_V,Current_mA,Power_mW` every 100 ms on the serial monitor;
+- adds up the charge and energy (trapezoid over the real time between readings), and every **minute** sends one summary over MQTT (`carboncrops/gw/GW-01/power` → table `power_log`) and to **Google Sheets**. The Google upload runs on the ESP32's second core, so measuring and LoRa never wait for it. Summaries wait in memory (up to 6 hours) while WiFi or the internet is down.
+
+| Column | Meaning |
+|---|---|
+| `period_end` | When the minute ended (Thai time; worked out from how long the summary waited on the gateway) |
+| `charge_mah` | **Charge the node used** in that minute: add them up for the total |
+| `energy_mwh` | Energy in that minute |
+| `avg_ma` / `min_ma` / `max_ma` | Average current / lowest (deep sleep) / highest (peak, e.g. LoRa send) |
+| `avg_v` | Supply voltage |
+| `samples`, `max_gap_ms` | Readings in the minute (~6000) and the longest gap between two (normally ~10–15 ms; much larger = readings missed) |
+
+The summary length is `POWERLOG_REPORT_S` (60 s, set in the gateway's `platformio.ini`).
+
+**Start-up log:**
+
+```
+[PWR] I2C scan (SDA 21, SCL 22): 0x40
+[PWR] INA219 found at 0x40
+[PWR] logging: CSV every 100 ms, summary every 60 s over MQTT + Google Sheets
+...
+[PWR] summary #0: 60 s  0.0206 mAh  0.0680 mWh  avg 1.234 mA  min 0.05  max 131.20 mA  5999 readings, longest gap 15 ms
+[MQTT] power summary published
+[PWR] summary #0 sent to Google Sheets (0 waiting)
+```
+
+`I2C scan ...: nothing found` means a wiring problem: SDA/SCL swapped, no 3V3/GND, or a loose header. Press **EN (reset)** after fixing it.
+
+**Google Sheets setup** (once):
+
+1. Create a Google Sheet. **File → Settings → Time zone: (GMT+07:00) Bangkok**.
+2. **Extensions → Apps Script**, replace the code with `firmware/CarbonCrop Gateway/tools/power_log_sheet.gs`, save.
+3. **Deploy → New deployment → Web app**, *Execute as:* Me, *Who has access:* Anyone. Authorize, and copy the **Web app URL**.
+4. Open the URL in a browser: it should answer `{"ok":true,"sheet":"power_log","rows":0}`.
+5. Put the URL in the gateway's `include/Secrets.h` as `GSHEET_URL` and upload the gateway.
+
+Rows appear in the **power_log** tab, one per minute (about 4,300 for 3 days). A summary sent twice is stored once. Anyone with the URL can add rows: keep it private, and archive the deployment after the test (**Deploy → Manage deployments**). After changing the script, deploy a **new version** (same URL), or the old code keeps running.
+
+**Monitor it:**
+
+```bash
+docker compose logs -f mqtt-bridge     # one "gw=GW-01 power #N (60 s, ...): ... mAh" line per minute
+docker compose exec db mysql -ucarboncrops -pcarboncrops carboncrops -e "SELECT COUNT(*) AS minutes, SUM(charge_mah) AS total_mAh, SUM(energy_mwh) AS total_mWh, MIN(min_ma) AS sleep_mA, MAX(max_ma) AS peak_mA FROM power_log"
+# export for the report (tab-separated, opens in Excel)
+docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops -B -e "SELECT * FROM power_log ORDER BY period_end" > power_log.tsv
+```
+
+Any MySQL viewer (DBeaver, MySQL Workbench, VS Code "Database Client") also works: host `127.0.0.1`, port `3306`, database `carboncrops`, user/password from `.env` (default `carboncrops` / `carboncrops`).
 
 ## 8. Deploying to a VPS
 
@@ -682,7 +794,7 @@ On your PC, in the gateway's `include/Secrets.h` (7.4):
 #define MQTT_PASSWORD "<mqtt-password>"           // the one from 8.4
 ```
 
-Upload the gateway firmware again. The gateway can now be on any WiFi with internet access. Its serial monitor should show `[MQTT] connecting to ... ok`; `failed (state 5)` means the MQTT user or password is wrong.
+Also set `WIFI_SSID` / `WIFI_PASSWORD` to the network at the farm (or a 4G hotspot). `GSHEET_URL` stays the same. Upload the gateway firmware again. The gateway can now be on any WiFi with internet access. Its serial monitor should show `[MQTT] connecting to ... ok`; `failed (state 5)` means the MQTT user or password is wrong.
 
 ### 8.8 Check the whole chain
 
@@ -720,7 +832,7 @@ Uploaded photos are in `services/api/uploads/`; back them up too. Copy both off 
 
 | Who | Screen | What it does |
 |---|---|---|
-| Farmer | แปลงนา (Dashboard) | One card per **farm in progress** (paddy with a growing crop): latest water level, a water graph one week per screen that scrolls back to planting, sensor ID and battery, GPS position (from the sensor) on a Google satellite map. **+ Fertilizer** and **Harvest** buttons; after Harvest the card leaves this page and the crop appears in History. 🗑️ deletes the paddy with everything recorded for it (crops, photos, readings, credits) after a confirmation; its sensor can then go into a new paddy |
+| Farmer | แปลงนา (Dashboard) | One card per **farm in progress** (paddy with a growing crop): latest water level, a water graph one week per screen that scrolls back to planting (with less than a week of data the graph fits the data, with time labels down to minutes), sensor ID and battery, GPS position (from the sensor) on a Google satellite map. **+ Fertilizer** and **Harvest** buttons; after Harvest the card leaves this page and the crop appears in History. 🗑️ deletes the paddy with everything recorded for it (crops, photos, readings, credits) after a confirmation; its sensor can then go into a new paddy |
 | Farmer | แปลงนา → **+ Add paddy** | Name, area, sensor device ID, planting date and the **planting-day photo** (take it or pick from the gallery), saved together. Rice variety and sowing vs transplanting aren't asked: the IPCC Tier 1 calculation doesn't use them. Next season, add a new paddy (the same sensor can be reused) |
 | Farmer | Crop calendar → ระดับน้ำ | Sensor water chart. The AWD phases (flooded / drying / reflooded / final drain / no data) are **detected automatically from the sensor data**. Farmers don't enter water data |
 | Farmer | Crop calendar → บันทึกแปลง | The only things farmers enter: **fertilizer** (formula + kg/rai) and the **harvest**: date, **amount harvested in kg** (required; stored in `harvest_kg`, the API works out kg/rai from the paddy's area) and the harvest-day photo. The paddy's GPS position comes from its sensor node, not the phone. The rice stage (`stage_no`) is worked out from the date |
@@ -746,13 +858,12 @@ The code is written in English. Text shown to users lives in translation files, 
 - **Dates and numbers** go through `fmt` from the same hook (`fmt.date`, `fmt.num`, `fmt.season`). In Thai, years are shown in the Buddhist era.
 - **API errors** come back as `{"detail": {"code": "...", "message": "..."}}` (see `services/api/app/errors.py`). The web app shows `errors.<code>` from the locale files, or the English `message` if the code has no translation yet.
 - **Dark mode** mirrors the Tailwind color scales in `apps/web/src/index.css`, so components don't need `dark:` classes. Use the stone/green/amber/sky/red/violet colors, or a `var(--color-...)` in SVG, and dark mode works automatically. Printing always uses the light theme.
-- **Data** isn't translated. Names, notes and LINE notification text appear as they are stored.
+- **Data** isn't translated. Names, notes and notification text appear as they are stored.
 
 ## 11. Not built yet
 
 - **The carbon credit market**: this prototype measures and verifies the reduction (tCO₂e) only. There are no prices, sales or income (`carboncredit_info.amount_thb` stays empty)
-- **LINE Login** (sign-in is the development account picker) and **sending LINE messages** (notifications are saved with status `pending`)
+- **LINE Login** (sign-in is the development account picker). Notifications go to the web app as Web Push, not LINE
 - **Changing the sensor of a growing paddy, or adding a second one, in the app** (use the SQL in 6.2)
-- **Real clock and GPS on the sensor node** (build-time clock and fixed coordinates for now)
 - **MQTT over TLS** and a production setup beyond section 8
 - Saving edits while offline (offline mode is read-only for now)

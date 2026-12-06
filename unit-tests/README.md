@@ -6,7 +6,7 @@ No database, MQTT broker or ESP32 board is needed. Every run gives the same resu
 ```
 unit-tests/
 ├── app/        backend (services/api), pytest
-└── firmware/   sensor node (firmware/CarbonCrop Sensor Node + shared/protocol), PlatformIO + Unity on the PC
+└── firmware/   sensor node (firmware/CarbonCrop Sensor Node), PlatformIO + Unity on the PC
 ```
 
 ## Run
@@ -25,9 +25,26 @@ cd "firmware/CarbonCrop Sensor Node"
 pio test -e native
 ```
 
-The sensor node's `platformio.ini` points `test_dir` here. The `native` env builds
-only the hardware-free modules (`Filter.cpp`, `Battery.cpp`) with
+The `native` env builds only the hardware-free modules (`Filter.cpp`, `Battery.cpp`) with
 `firmware/stubs/Arduino.h`, whose fake ADC lets a test pick the battery voltage.
+
+> The current sensor node `platformio.ini` has **no `native` env** (it was removed in the
+> firmware update), so `pio test -e native` fails. To run the firmware tests, add this to
+> `firmware/CarbonCrop Sensor Node/platformio.ini`:
+>
+> ```ini
+> [platformio]
+> test_dir = ../../unit-tests/firmware
+>
+> [env:native]
+> platform = native
+> test_framework = unity
+> test_build_src = yes
+> build_src_filter = -<*> +<Filter.cpp> +<Battery.cpp>
+> build_flags =
+>     -std=gnu++17
+>     -I ../../unit-tests/firmware/stubs
+> ```
 
 ## Test cases (report)
 
@@ -44,9 +61,10 @@ Supporting tests:
 |---|---|
 | `app/test_ghg.py` | AWD phase detection: low-pass filter, wet/dry thresholds (hysteresis), phase length, final drain, sensor gaps |
 | `app/test_mqtt_bridge.py` | Gateway JSON → readings: local time, battery on the last reading only |
+| `app/test_power_log.py` | Power logger summary → `power_log` row: every field kept, end time from `age_s`, bad summaries rejected, power topic routed apart from water |
 | `firmware/test_packet` | LoRa packet: 56 bytes (6 samples), CRC16, any corrupted byte rejected, battery / version / count checks |
 | `firmware/test_filter` | Water level filter: mean, median, trimmed mean, missing echoes, too few readings |
-| `firmware/test_battery` | Divider 100.4k / 56.7k, LiFePO4 voltage → %, status levels (fake ADC) |
+| `firmware/test_battery` | Divider 100.4k / 56.7k, voltage → % (3.20 V = 100 %, 2.50 V = 0 %), status levels (fake ADC) |
 
 ## Notes
 

@@ -25,9 +25,40 @@ function useWidth(el) {
   return width
 }
 
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+// Time axis steps to choose from, smallest first
+const STEPS = [MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE, 30 * MINUTE,
+  HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY]
+const MIN_LABEL_GAP = 80 // px between time labels (the first one also has the date)
+
 /**
- * Water level with a one-week window that scrolls sideways through older readings.
- * Opens on the latest week. 0 = soil surface; at -15 cm the field should be refilled.
+ * Time axis ticks between t0 and t1 at round local times: the smallest step that keeps
+ * labels MIN_LABEL_GAP px apart. Returns [{ t, day }] (day = the tick is a local midnight).
+ */
+function timeTicks(t0, t1, pxPerMs) {
+  const step = STEPS.find((s) => s * pxPerMs >= MIN_LABEL_GAP) ?? DAY
+  const ticks = []
+  if (step >= DAY) {
+    const d = new Date(t0)
+    d.setHours(24, 0, 0, 0)
+    for (; d.getTime() <= t1; d.setDate(d.getDate() + 1)) ticks.push({ t: d.getTime(), day: true })
+    return ticks
+  }
+  // Round to the step in local time (minutes/hours from local midnight)
+  const offset = new Date(t0).getTimezoneOffset() * MINUTE
+  for (let tm = Math.ceil((t0 - offset) / step) * step + offset; tm <= t1; tm += step) {
+    const d = new Date(tm)
+    ticks.push({ t: tm, day: d.getHours() === 0 && d.getMinutes() === 0 })
+  }
+  return ticks
+}
+
+/**
+ * Water level over time. 0 = soil surface; at -15 cm the field should be refilled.
+ * A week or more of readings: a one-week window that scrolls sideways through older
+ * readings, opening on the latest week. Less than a week: the readings fill the width
+ * (auto scale), with time labels down to minutes.
  */
 export default function ScrollWaterChart({ series }) {
   const { t, fmt } = usePreferences()
@@ -35,8 +66,20 @@ export default function ScrollWaterChart({ series }) {
   const width = useWidth(scrollEl)
   const points = series.map((p) => ({ t: new Date(p.t).getTime(), v: Number(p.level) }))
 
-  const t1 = points.length ? points[points.length - 1].t : 0
-  const t0 = points.length ? Math.min(points[0].t, t1 - WINDOW) : 0
+  const first = points.length ? points[0].t : 0
+  const latest = points.length ? points[points.length - 1].t : 0
+  const span = latest - first
+  let t0
+  let t1
+  if (span >= WINDOW) {
+    t0 = first
+    t1 = latest
+  } else {
+    // Auto scale: a little room on both sides; a single reading gets a 10 min window
+    const margin = span > 0 ? span * 0.03 : 5 * MINUTE
+    t0 = first - margin
+    t1 = latest + margin
+  }
   const innerW = width ? Math.max(width, Math.round((width * (t1 - t0)) / WINDOW)) : 0
   const scrolls = innerW > width
 
@@ -62,11 +105,9 @@ export default function ScrollWaterChart({ series }) {
     line += `${jump ? 'M' : 'L'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`
   })
 
-  // A grid line and label at each local midnight
-  const days = []
-  const d = new Date(t0)
-  d.setHours(24, 0, 0, 0)
-  for (; d.getTime() <= t1; d.setDate(d.getDate() + 1)) days.push(d.getTime())
+  // Grid lines with labels: dates for a week or more, times (and the date at midnight) for less
+  const ticks = innerW > 0 ? timeTicks(t0, t1, (innerW - 8) / (t1 - t0)) : []
+  const tickLabel = (tick, i) => (tick.day ? fmt.shortDate(tick.t) : i === 0 ? `${fmt.shortDate(tick.t)} ${fmt.time(tick.t)}` : fmt.time(tick.t))
   const last = points[points.length - 1]
 
   return (
@@ -83,11 +124,11 @@ export default function ScrollWaterChart({ series }) {
         <div ref={setScrollEl} className="min-w-0 flex-1 overflow-x-auto overscroll-x-contain">
           {innerW > 0 && (
             <svg width={innerW} height={H} role="img" aria-label={t('water.chartLabel')} className="block">
-              {days.map((day) => (
-                <g key={day}>
-                  <line x1={x(day)} x2={x(day)} y1={PAD.t} y2={H - PAD.b} stroke={GRID} />
-                  <text x={x(day) + 3} y={H - 6} fontSize="11" fill={MUTED}>
-                    {fmt.shortDate(day)}
+              {ticks.map((tick, i) => (
+                <g key={tick.t}>
+                  <line x1={x(tick.t)} x2={x(tick.t)} y1={PAD.t} y2={H - PAD.b} stroke={GRID} />
+                  <text x={x(tick.t) + 3} y={H - 6} fontSize="11" fill={MUTED} fontWeight={tick.day ? 600 : 400}>
+                    {tickLabel(tick, i)}
                   </text>
                 </g>
               ))}

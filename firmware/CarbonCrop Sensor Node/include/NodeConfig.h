@@ -7,23 +7,23 @@
 // Unique per sensor node. The gateway uses it to tell nodes apart.
 #define NODE_ID  1
 
-// ---- Position -----------------------------------------------------------------
-// TEST PLACEHOLDER: there is no GPS module yet, so the node sends these fixed
-// coordinates. Set them to the plot's location, or replace with a GPS reading.
-#define NODE_LATITUDE   13.736717
-#define NODE_LONGITUDE  100.523186
-
-// ---- Clock ----------------------------------------------------------------------
-// TEST PLACEHOLDER: there is no RTC module yet. At boot the ESP32 clock is set
-// to the firmware build time (__DATE__ __TIME__ on the PC, local time), so
-// timestamps are a few seconds behind real time and restart on every reset.
+// ---- Position / clock -----------------------------------------------------------
+// Position comes from the GPS module (Gps.h), time from the DS3231 (Rtc.h),
+// which every GPS fix corrects. Both are stored and sent in UTC; this offset is
+// only used for the serial log.
 #define LOCAL_UTC_OFFSET_S  (7 * 3600)   // Thailand, UTC+7
+
+// 1 = on power-on/reset, set the DS3231 to the firmware build time (the PC's
+// local time when you pressed Upload, ~20-30 s early). Use it once when the
+// DS3231 is wrong and there is no GPS fix: upload with 1, let it start once,
+// then upload again with 0 (with 1, every reset would set it back to the build time).
+#define RTC_SET_FROM_BUILD_TIME  1
 
 // ---- Dummy data (LoRa link test) -------------------------------------------------
 // true: skip the ultrasonic sensor and send these fixed water levels (one per
 // sample, repeating), so only the E220 link is being tested. Timestamps still
 // come from the clock (Rtc.h). false: real ultrasonic readings.
-#define USE_DUMMY_DATA  true
+#define USE_DUMMY_DATA  false
 
 // Dummy water levels [mm]: + above soil, - below soil
 // (A list can't be a #define, so this one stays a constexpr array.)

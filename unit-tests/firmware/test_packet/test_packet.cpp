@@ -1,4 +1,4 @@
-// LoRa packet (shared/protocol/CarbonCropPacket.h): size, CRC, validity checks.
+// LoRa packet (firmware/CarbonCrop Sensor Node/include/CarbonCropPacket.h): size, CRC, validity checks.
 // The gateway accepts a packet only if isValid() passes, so these guard Pipeline 01
 // at the radio end: a corrupted packet must never be stored.
 #include <unity.h>

@@ -15,3 +15,8 @@
 // Empty = anonymous (services/mosquitto/config/mosquitto.conf allows it for now)
 #define MQTT_USER     ""
 #define MQTT_PASSWORD ""
+
+// ---- Google Sheets (power logger) ------------------------------
+// Web app URL of the Apps Script in tools/power_log_sheet.gs (Deploy -> Web app,
+// "Anyone"). Empty = don't send to Google Sheets (MQTT/database only).
+#define GSHEET_URL    ""

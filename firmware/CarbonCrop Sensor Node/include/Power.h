@@ -19,7 +19,9 @@ void powerLora(bool on);
 
 #define POWER_SETTLE_MS  100UL   // supply settle time after a MOSFET switches on
 
-// Switch both modules off, hold the MOSFET gates LOW and deep-sleep for
-// sleepUs. Call the drivers' *End() functions first so no pin feeds an
-// unpowered module. Does not return: the next wake starts in setup().
-[[noreturn]] void powerDeepSleep(uint64_t sleepUs);
+// Switch both modules off, hold the MOSFET gates LOW and deep-sleep.
+// Wakes after sleepUs (ESP32 timer), or earlier when rtcWake is true and the
+// DS3231 alarm pulls PIN_RTC_SQW LOW (ext0). Call the drivers' *End()
+// functions first so no pin feeds an unpowered module. Does not return: the
+// next wake starts in setup().
+[[noreturn]] void powerDeepSleep(uint64_t sleepUs, bool rtcWake);

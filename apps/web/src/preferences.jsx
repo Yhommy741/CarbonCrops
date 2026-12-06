@@ -87,6 +87,7 @@ export function PreferencesProvider({ children }) {
           ? new Date(v).toLocaleString(locale, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
           : '-',
       shortDate: (v) => new Date(v).toLocaleDateString(locale, { day: 'numeric', month: 'short' }),
+      time: (v) => new Date(v).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
       /** "Dry season 2027" (or the Thai label with the Buddhist year) from a calendar's season + season_year. */
       season: (c) => t(`season.${c.season}`, { year: lang === 'th' ? c.season_year + 543 : c.season_year }),
       stage: (stageNo) => t(`stage.${stageNo}`),
