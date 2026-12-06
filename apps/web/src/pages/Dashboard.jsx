@@ -198,7 +198,7 @@ function PaddyCard({ paddy, onChanged }) {
 export default function Dashboard() {
   const { user } = useAuth()
   const { t } = usePreferences()
-  const { data, error, loading, reload } = useApi('/dashboard')
+  const { data, error, loading, reload } = useApi('/dashboard', { live: true })
   const [adding, setAdding] = useState(false)
 
   return (

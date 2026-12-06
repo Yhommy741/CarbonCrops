@@ -21,6 +21,11 @@ class Settings:
     # Shared key the LoRa gateway sends when posting sensor readings
     ingest_api_key = os.getenv("INGEST_API_KEY", "dev-ingest-key")
 
+    # Web Push to the PWA. Make a key pair once: python -m app.push generate-keys
+    vapid_public_key = os.getenv("VAPID_PUBLIC_KEY", "")
+    vapid_private_key = os.getenv("VAPID_PRIVATE_KEY", "")
+    vapid_subject = os.getenv("VAPID_SUBJECT", "mailto:admin@example.com")
+
     upload_dir = os.getenv("UPLOAD_DIR", "uploads")
     cors_origins = os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
 

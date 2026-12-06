@@ -4,9 +4,9 @@
 //
 //  Voltage is read through a resistor divider on PIN_BATTERY_ADC:
 //
-//      BAT+ ──[ R_TOP ]──┬──[ R_BOTTOM ]── GND
-//                        ├── ADC pin
-//                        └──[ 100 nF ]──── GND   (steadies the reading)
+//      BAT+ ──[ R_TOP 100.4k ]──┬──[ R_BOTTOM 56.7k ]── GND
+//                               ├── ADC pin (GPIO36 / VP)
+//                               └──[ 100 nF ]──── GND   (steadies the reading)
 //
 //      V_battery = V_adc * (R_TOP + R_BOTTOM) / R_BOTTOM
 //
@@ -25,10 +25,11 @@
 #include <Arduino.h>
 
 // ---- Voltage divider ----------------------------------------------------------
-// 100k/100k halves 3.65 V to 1.83 V: inside the ESP32 ADC's most linear range
-// (~0.15-2.45 V at 11 dB). High values keep the drain low (~18 uA).
-#define BATTERY_R_TOP_OHM     100000.0f
-#define BATTERY_R_BOTTOM_OHM  100000.0f
+// Measured values. Ratio 2.77: 3.65 V (full) -> 1.32 V, 2.50 V (empty) -> 0.90 V,
+// inside the ESP32 ADC's most linear range (~0.15-2.45 V at 11 dB).
+// Drain through the divider: ~23 uA (~0.6 mAh/day).
+#define BATTERY_R_TOP_OHM     100400.0f
+#define BATTERY_R_BOTTOM_OHM  56700.0f
 #define BATTERY_DIVIDER_RATIO \
     ((BATTERY_R_TOP_OHM + BATTERY_R_BOTTOM_OHM) / BATTERY_R_BOTTOM_OHM)
 
@@ -46,7 +47,9 @@
 #define BATTERY_CAL_SCALE     1.0f
 #define BATTERY_CAL_OFFSET_V  0.0f
 
-// ---- LiFePO4 cell (1S, 3.2 V nominal) --------------------------------------------
+// ---- LiFePO4 cell (1S, 3.2 V nominal, 30000 mAh) -----------------------------------
+// Capacity is for reference / runtime estimates only: SoC comes from the voltage.
+#define BATTERY_CAPACITY_MAH  30000UL
 #define BATTERY_CHARGE_V    3.65f   // charger end voltage (reads high while charging)
 #define BATTERY_LOW_V       3.20f   // ~20 %: report low battery
 #define BATTERY_CRITICAL_V  3.00f   // ~10 %: skip LoRa TX, sleep longer

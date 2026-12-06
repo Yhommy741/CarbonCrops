@@ -3,6 +3,7 @@
 from datetime import datetime
 
 from ..db import execute, fetch_one
+from .alerts import check_alerts
 
 LEVEL_MIN_CM, LEVEL_MAX_CM = -100, 100
 
@@ -10,12 +11,14 @@ LEVEL_MIN_CM, LEVEL_MAX_CM = -100, 100
 def save_readings(conn, readings):
     """Insert readings; each is a dict with device_id, recorded_at, water_level_cm, battery_pct (optional).
 
-    Returns {"saved": n, "unknown_devices": [...]}. Each reading is stored with the paddy
+    Returns {"saved": n, "unknown_devices": [...], "alerts": [{"device_id", "type"}, ...]}
+    (alerts = notifications sent, services/alerts.py). Each reading is stored with the paddy
     its device is linked to now, so it stays with that paddy if the sensor later moves to
     another one. Readings for devices that aren't registered, or not linked to a paddy,
     are skipped.
     """
     saved, unknown, paddy_of = 0, set(), {}
+    latest = {}   # device_id -> newest battery / water level among the readings just saved
     for r in sorted(readings, key=lambda r: r.get("recorded_at") or datetime.now()):
         device_id = r["device_id"]
         if device_id in unknown:
@@ -39,7 +42,17 @@ def save_readings(conn, readings):
         saved += result.rowcount
         if r.get("battery_pct") is not None:  # the device row keeps only the latest battery level
             execute(conn, "UPDATE devices SET battery_pct = :b WHERE device_id = :d", b=r["battery_pct"], d=device_id)
-    return {"saved": saved, "unknown_devices": sorted(unknown)}
+        if result.rowcount:   # a resent old reading doesn't trigger alerts again
+            values = latest.setdefault(device_id, {})
+            for key in ("battery_pct", "water_level_cm"):
+                if r.get(key) is not None:
+                    values[key] = r[key]
+
+    alerts = []
+    for device_id, values in latest.items():
+        sent = check_alerts(conn, device_id, values.get("battery_pct"), values.get("water_level_cm"))
+        alerts += [{"device_id": device_id, "type": t} for t in sent]
+    return {"saved": saved, "unknown_devices": sorted(unknown), "alerts": alerts}
 
 
 def valid_position(lat, lon):

@@ -50,10 +50,51 @@ def test_detects_awd_phases_from_sensor_data():
 
 
 def test_shallow_drying_does_not_count():
-    levels = season((25, 5), (10, -2), (133, 5))  # never reaches -5 cm
+    levels = season((25, 5), (10, -4), (133, 5))  # dry, but never reaches -5 cm
     result = ghg.estimate(START, HARVEST, AREA_RAI, sensor(levels))
-    assert [p["confirmed"] for p in result["drying_phases"]] == [False]
+    assert [(p["confirmed"], p["reason"]) for p in result["drying_phases"]] == [(False, "too_shallow")]
     assert result["water_regime"] == "continuous"
+
+
+def test_level_inside_the_threshold_band_stays_flooded():
+    # -2 cm never goes below DRY_ENTER_CM after smoothing: no state change at all
+    levels = season((25, 5), (10, -2), (133, 5))
+    assert types(ghg.detect_phases(sensor(levels), START, HARVEST)) == ["flooded"]
+
+
+def test_short_drainage_does_not_count():
+    levels = season((25, 5), (2, -12), (141, 5))  # deep enough, only 2 days
+    result = ghg.estimate(START, HARVEST, AREA_RAI, sensor(levels))
+    drying = result["drying_phases"]
+    assert len(drying) == 1 and drying[0]["days"] < ghg.MIN_DRAINAGE_DAYS
+    assert drying[0]["reason"] == "too_short"
+    assert result["water_regime"] == "continuous"
+
+
+def test_phase_duration_is_measured():
+    levels = season((25, 5), (10, -12), (133, 5))
+    drying = ghg.detect_phases(sensor(levels), START, HARVEST)[1]
+    # the low-pass filter delays the switch by up to one reading (12 h here)
+    assert 9.5 <= drying["days"] <= 10.5
+    assert drying["confirmed"] and drying["reason"] is None
+
+
+def test_low_pass_ignores_a_bad_echo_in_dense_data():
+    # real node: one reading every 10 min. One -30 cm spike in a flooded field
+    t0 = datetime(2025, 6, 1)
+    series = [{"t": t0 + timedelta(minutes=10 * i), "level": 5.0} for i in range(24 * 6 * 20)]
+    series[1000]["level"] = -30.0
+    phases = ghg.detect_phases(series, START, START + timedelta(days=19))
+    assert types(phases) == ["flooded"]
+
+
+def test_hysteresis_rain_during_drying_does_not_split_it():
+    # dry at -10 cm, then half a day of rain at +3 cm: smoothed level stays below +1 cm
+    t0 = datetime(2025, 6, 1)
+    levels = [5.0] * (24 * 5) + [-10.0] * (24 * 5) + [3.0] * 12 + [-10.0] * (24 * 5) + [5.0] * (24 * 5)
+    series = [{"t": t0 + timedelta(hours=i), "level": lv} for i, lv in enumerate(levels)]
+    phases = ghg.detect_phases(series, START, START + timedelta(days=20))   # data covers 20.5 days
+    assert types(phases) == ["flooded", "drying", "reflood"]
 
 
 def test_final_drain_alone_is_continuous_flooding():

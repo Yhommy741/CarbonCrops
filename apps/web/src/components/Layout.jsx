@@ -2,6 +2,7 @@ import { BadgeCheck, History, Leaf, LogOut, Users, Wheat } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 import { useAuth } from '../auth.jsx'
 import { usePreferences } from '../preferences.jsx'
+import NotificationToggle from './NotificationToggle.jsx'
 import { PreferenceToggles } from './ui.jsx'
 
 const FARMER_NAV = [
@@ -46,6 +47,7 @@ export default function Layout() {
           </nav>
           <div className="flex items-center gap-1 text-right text-xs">
             <PreferenceToggles onNav />
+            {user.role === 'farmer' && <NotificationToggle />}
             <div className="ml-1 leading-tight">
               <p className="font-medium text-nav-ink">{user.display_name}</p>
               <p className="text-nav-muted">{t(`role.${user.role}`)}</p>

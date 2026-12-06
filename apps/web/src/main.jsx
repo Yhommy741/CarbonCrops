@@ -24,4 +24,8 @@ createRoot(document.getElementById('root')).render(
 // Dev server is left alone so the cache never serves stale modules
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js'))
+  // A push arrived (sw.js): live pages reload their data (useApi live mode)
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data?.type === 'cc:refresh') window.dispatchEvent(new Event('cc:refresh'))
+  })
 }

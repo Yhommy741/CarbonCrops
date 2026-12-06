@@ -245,6 +245,8 @@ function MrvTab({ calendar }) {
                 </span>
                 {d.confirmed ? (
                   <Badge color="green">{t('mrv.counts')}</Badge>
+                ) : d.reason === 'too_short' ? (
+                  <Badge color="amber">{t('mrv.tooShort', { days: mrv.min_drainage_days })}</Badge>
                 ) : (
                   <Badge color="amber">{t('mrv.tooShallow', { level: mrv.dry_level_cm })}</Badge>
                 )}
@@ -276,7 +278,7 @@ export default function CalendarDetail() {
   const { calendarId } = useParams()
   const { user } = useAuth()
   const { t, fmt } = usePreferences()
-  const { data: calendar, error, loading, reload } = useApi(`/calendars/${calendarId}`)
+  const { data: calendar, error, loading, reload } = useApi(`/calendars/${calendarId}`, { live: true })
   const [tab, setTab] = useState('water')
 
   if (loading && !calendar) return <Loading />

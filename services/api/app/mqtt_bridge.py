@@ -4,9 +4,11 @@ Run:  python -m app.mqtt_bridge   (docker compose runs it as the `mqtt-bridge` s
 
 Topic:   carboncrops/gw/<gateway_id>/water
 Payload (one LoRa packet from one sensor node, see firmware/CarbonCrop Gateway):
-    {"gw": "GW-01", "node": 1, "seq": 42, "lat": 13.736717, "lon": 100.523186, "tz": 25200,
-     "samples": [[1795410000, -61], [1795410001, null], ...]}
+    {"gw": "GW-01", "node": 1, "seq": 42, "lat": 13.736717, "lon": 100.523186, "bat": 87,
+     "tz": 25200, "samples": [[1795410000, -61], [1795410001, null], ...]}
     samples = [unix time UTC, water level in mm or null when the sensor had no echo]
+    bat = battery % (0-100) or null when the node couldn't read it; saved to
+          devices.battery_pct (the device keeps only the latest value).
     tz = the farm's local UTC offset in seconds, set on the gateway (LOCAL_UTC_OFFSET_S).
          Readings are stored in that local time; older gateways without "tz" get UTC+7.
 
@@ -53,6 +55,17 @@ def packet_tz(offset_s):
     return timezone(timedelta(seconds=offset_s))
 
 
+def packet_battery(value):
+    """The packet's "bat" as 0-100, or None when missing, null or out of range."""
+    if value is None:
+        return None
+    pct = int(value)
+    if not 0 <= pct <= 100:
+        log.warning("battery %s %% out of range, ignored", value)
+        return None
+    return pct
+
+
 def parse_packet(payload: bytes):
     """JSON payload -> list of reading dicts for save_readings. Raises ValueError on bad input."""
     msg = json.loads(payload)
@@ -62,6 +75,8 @@ def parse_packet(payload: bytes):
     device_id = device_id_for(node)
     local_tz = packet_tz(msg.get("tz"))
 
+    battery = packet_battery(msg.get("bat"))
+
     readings = []
     for unix_time, level_mm in msg["samples"]:
         recorded_at = datetime.fromtimestamp(int(unix_time), local_tz).replace(tzinfo=None)
@@ -70,6 +85,8 @@ def parse_packet(payload: bytes):
             log.warning("%s: level %.1f cm out of range, stored as no reading", device_id, level_cm)
             level_cm = None
         readings.append({"device_id": device_id, "recorded_at": recorded_at, "water_level_cm": level_cm})
+    if readings and battery is not None:
+        readings[-1]["battery_pct"] = battery   # one battery level per packet
     return msg, readings
 
 
@@ -88,6 +105,19 @@ def on_connect(client, userdata, flags, reason_code, properties):
     client.subscribe(TOPIC, qos=1)
 
 
+def store_packet(conn, msg, readings):
+    """Save one parsed packet: readings + battery (+ alerts), then the paddy's GPS position.
+
+    Returns save_readings' result plus gps_updated.
+    """
+    device_id = device_id_for(int(msg["node"]))
+    result = save_readings(conn, readings)
+    result["gps_updated"] = device_id not in result["unknown_devices"] and update_paddy_position(
+        conn, device_id, _float_or_none(msg.get("lat")), _float_or_none(msg.get("lon"))
+    )
+    return result
+
+
 def on_message(client, userdata, message):
     try:
         msg, readings = parse_packet(message.payload)
@@ -96,14 +126,10 @@ def on_message(client, userdata, message):
         return
 
     try:
-        device_id = device_id_for(int(msg["node"]))
         with engine.begin() as conn:
-            result = save_readings(conn, readings)
-            moved = device_id not in result["unknown_devices"] and update_paddy_position(
-                conn, device_id, _float_or_none(msg.get("lat")), _float_or_none(msg.get("lon"))
-            )
-        if moved:
-            log.info("%s: paddy GPS position set to %s, %s", device_id, msg.get("lat"), msg.get("lon"))
+            result = store_packet(conn, msg, readings)
+        if result["gps_updated"]:
+            log.info("node %s: paddy GPS position set to %s, %s", msg.get("node"), msg.get("lat"), msg.get("lon"))
     except Exception:  # DB down etc.: log and keep the bridge alive
         log.exception("could not save packet from node %s", msg.get("node"))
         return
@@ -114,9 +140,11 @@ def on_message(client, userdata, message):
             ", ".join(result["unknown_devices"]), len(readings),
         )
     else:
+        alerts = ", ".join(a["type"] for a in result["alerts"])
         log.info(
-            "gw=%s node=%s seq=%s: %d/%d new reading(s) saved",
+            "gw=%s node=%s seq=%s: %d/%d new reading(s) saved%s",
             msg.get("gw"), msg.get("node"), msg.get("seq"), result["saved"], len(readings),
+            f", alert sent: {alerts}" if alerts else "",
         )
 
 

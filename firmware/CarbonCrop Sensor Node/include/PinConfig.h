@@ -21,8 +21,8 @@
 
 // ---- Battery voltage sense --------------------------------------------------
 // Must be an ADC1 pin (GPIO32–39). ADC2 cannot be read while Wi-Fi is on.
-// GPIO35 is input-only, which is fine for an ADC.
-#define PIN_BATTERY_ADC  35
+// GPIO36 (VP) is input-only, which is fine for an ADC.
+#define PIN_BATTERY_ADC  36
 
 // ---- LoRa module: EBYTE E220 (UART) on Serial2 ------------------------------
 // E220 VCC is switched by a MOSFET on PIN_FET_LORA (see Power.h).

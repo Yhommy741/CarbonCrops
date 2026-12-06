@@ -27,15 +27,15 @@ In AWD, farmers let the field dry out between irrigations instead of keeping it 
  Rice field                         Gateway                         Server (your PC or a VPS, in Docker)
 ┌──────────────┐   LoRa 922 MHz   ┌──────────────┐  WiFi / MQTT   ┌───────────┐   ┌─────────────┐   ┌───────┐
 │ Sensor node  │ ───────────────▶ │ ESP32 + E220 │ ─────────────▶ │ Mosquitto │──▶│ mqtt-bridge │──▶│ MySQL │
-│ ESP32 + E220 │  6 readings      │              │  JSON message  │  :1883    │   │             │   │       │
-│ + ultrasonic │  per packet/hour └──────────────┘                └───────────┘   └─────────────┘   └───┬───┘
+│ ESP32 + E220 │  10 readings +   │              │  JSON message  │  :1883    │   │             │   │       │
+│ + ultrasonic │  battery / hour  └──────────────┘                └───────────┘   └─────────────┘   └───┬───┘
 └──────────────┘                                                                                      │
                                                     Browser (phone/PC) ◀── Web app (React) ◀── API (FastAPI)
 ```
 
 | Part | Where | What it does |
 |---|---|---|
-| Sensor node | `firmware/CarbonCrop Sensor Node` | Wakes every 10 min to measure the water level with an ultrasonic sensor, sends the 6 readings in one LoRa packet every hour, and deep-sleeps in between |
+| Sensor node | `firmware/CarbonCrop Sensor Node` | Wakes every 10 min to measure the water level with an ultrasonic sensor, sends the 6 readings + GPS + battery % in one LoRa packet every hour, and deep-sleeps in between |
 | Gateway | `firmware/CarbonCrop Gateway` | Receives LoRa packets and publishes each one to Mosquitto over WiFi |
 | Mosquitto | `services/mosquitto` | MQTT broker: the gateway sends its data here |
 | mqtt-bridge | `services/api/app/mqtt_bridge.py` | Reads messages from Mosquitto and saves them in `sensor_readings` |
@@ -298,14 +298,20 @@ pip install -r requirements.txt
 copy .env.example .env          # then edit DB_USER / DB_PASSWORD
 uvicorn app.main:app --reload   # API on http://localhost:8000
 python -m app.mqtt_bridge       # MQTT bridge (another terminal; set MQTT_HOST if not localhost)
-pytest                          # GHG calculation tests
+```
+
+Unit tests are in `unit-tests/` (see [unit-tests/README.md](unit-tests/README.md)):
+
+```bash
+cd unit-tests/app
+../../services/api/.venv/Scripts/python -m pytest -v    # backend (macOS/Linux: .venv/bin/python)
 ```
 
 ## 6. Sensor data: gateway → MQTT → database
 
 ### 6.1 The path of one reading
 
-1. The **sensor node** takes one water-level reading every 10 minutes and sends the last 6 in one LoRa packet every hour (binary, CRC-checked, format in `shared/protocol/CarbonCropPacket.h`).
+1. The **sensor node** takes one water-level reading every 10 minutes and sends the last 6, with its GPS position and battery %, in one LoRa packet every hour (binary, CRC-checked, format in `shared/protocol/CarbonCropPacket.h`).
 2. The **gateway** receives the packet, checks the CRC and publishes it as JSON to Mosquitto.
 3. The **mqtt-bridge** converts it and saves each reading in `sensor_readings`.
 4. The **web app** shows it on the paddy's water chart and uses it for AWD phase detection and the carbon calculation.
@@ -318,11 +324,11 @@ pytest                          # GHG calculation tests
 | `carboncrops/gw/GW-01/status` | `online` / `offline` (retained; `offline` is the last will, sent by the broker if the gateway disappears) |
 
 ```json
-{"gw": "GW-01", "node": 1, "seq": 42, "lat": 13.736717, "lon": 100.523186, "tz": 25200,
+{"gw": "GW-01", "node": 1, "seq": 42, "lat": 13.736717, "lon": 100.523186, "bat": 87, "tz": 25200,
  "samples": [[1795410000, -61], [1795410001, null], [1795410002, -64]]}
 ```
 
-Each sample is `[unix time in UTC, water level in mm]`. `tz` is the farm's UTC offset in seconds (`LOCAL_UTC_OFFSET_S` in the gateway's `include/NetConfig.h`; 25200 = UTC+7). `+` is above the soil, `-` below it, and `null` means the sensor got no echo. The bridge stores:
+`bat` is the node's battery in % (`null` if it couldn't be read). Each sample is `[unix time in UTC, water level in mm]`. `tz` is the farm's UTC offset in seconds (`LOCAL_UTC_OFFSET_S` in the gateway's `include/NetConfig.h`; 25200 = UTC+7). `+` is above the soil, `-` below it, and `null` means the sensor got no echo. The bridge stores:
 
 | JSON | Database (`sensor_readings`) |
 |---|---|
@@ -330,6 +336,7 @@ Each sample is `[unix time in UTC, water level in mm]`. `tz` is the farm's UTC o
 | unix time (UTC) + `tz` | `recorded_at` in the farm's local time (UTC+7 if `tz` is missing) |
 | `-61` (mm) | `water_level_cm = -6.1` |
 | `null` | `water_level_cm = NULL` |
+| `bat: 87` | `devices.battery_pct = 87` (latest value only; shown on the dashboard) |
 
 The same `device_id` + time is stored only once, so a re-sent packet does no harm.
 
@@ -359,7 +366,7 @@ docker compose logs -f mqtt-bridge
 |---|---|
 | `connected to mosquitto:1883, subscribing to ...` | The bridge is running |
 | `gw=GW-01 node=1 seq=5: 6/6 new reading(s) saved` | Working |
-| `... 0/6 new reading(s) saved` | Already stored (duplicate), e.g. the gateway re-sent a packet, or the node restarted with the same build-time clock |
+| `... 0/10 new reading(s) saved` | Already stored (duplicate), e.g. the gateway re-sent a packet, or the node restarted with the same build-time clock |
 | `NODE-0001 is not registered in devices or not linked to a paddy` | Data arrives; add a paddy with that sensor (6.2) |
 | `bad message on ...` | The payload isn't valid JSON in the format above |
 
@@ -422,20 +429,21 @@ Sensor node only:
 | GPS TX → / RX ← (Serial1) | GPIO18 / GPIO19 |
 | GPS power MOSFET | GPIO13 |
 | E220 power MOSFET | GPIO14 |
-| Battery sense (100k/100k divider) | GPIO35 |
+| Battery sense (100.4k / 56.7k divider) | GPIO36 (VP) |
 
 The MOSFET gates are **HIGH = module on**. They are held LOW during deep sleep, so the GPS and E220 draw nothing between sends. Gateway only: INA219 current sensor (lab power test) on **SDA GPIO21, SCL GPIO22**. Pin assignments are in each project's `include/PinConfig.h`.
 
 ### 7.3 Sensor node settings
 
-The node runs a state machine (`src/App.cpp`) and **deep-sleeps between samples**. Each wake takes one sample; the wake that fills the packet also reads GPS and sends it. Timing is set in `include/AppConfig.h`:
+The node runs a state machine (`src/App.cpp`) and **deep-sleeps between samples**. Each wake takes one sample; the wake that fills the packet also reads the battery and GPS and sends it. One packet (56 bytes, protocol version 2) = node ID, GPS, battery %, then 6 × [time, water level]. Timing is set in `include/AppConfig.h`:
 
 ```
 wake 1-5  (every 10 min)   read RTC -> ultrasonic on, wait 500 ms
                            -> APP_ULTRASONIC_READS (10) readings, 500 ms apart
                            -> filter (mean) -> water level -> deep sleep
-wake 6                     GPS + E220 on -> wait for a GPS fix (max APP_GPS_TIMEOUT_MS)
-                           -> same sample as above -> send the 6 samples over LoRa
+wake 6                     read battery (GPS and E220 still off, cell at rest)
+                           -> GPS + E220 on -> wait for a GPS fix (max APP_GPS_TIMEOUT_MS)
+                           -> same sample as above -> send the packet over LoRa
                            -> deep sleep
 ```
 
@@ -448,7 +456,7 @@ Code layout: `App.cpp` holds only the state machine; the hardware is in `Power.c
 | `include/NodeConfig.h` | `NODE_ID` | `1` | Unique per node. Becomes `NODE-0001` in the database |
 | | `NODE_LATITUDE` / `NODE_LONGITUDE` | Bangkok | Placeholder until a GPS module is added |
 | | `USE_DUMMY_DATA` | `true` | Sends fixed water levels (real timestamps) to test the LoRa link. Set `false` for real ultrasonic readings |
-| `include/AppConfig.h` | `APP_SAMPLES_PER_PACKET` | `6` | Samples per LoRa packet (1–10); the last one also reads GPS and sends |
+| `include/AppConfig.h` | `APP_SAMPLES_PER_PACKET` | `6` | Samples per LoRa packet (1–6); the last one also reads the battery and GPS and sends |
 | | `APP_SAMPLE_INTERVAL_MS` | `600000` (10 min) | Time between wakes. For a bench test, use the commented-out 10 s line. Must be longer than one sample (~5.5 s) + `APP_MIN_SLEEP_MS`; checked at build time |
 | | `APP_MIN_SLEEP_MS` | `1000` | Shortest sleep, if a wake ran longer than the interval |
 | | `APP_GPS_TIMEOUT_MS` | `7000` | Longest wait for a GPS fix on the sending wake. Raise to ~60000 with a real GPS module |
@@ -458,7 +466,7 @@ Code layout: `App.cpp` holds only the state machine; the hardware is in `Power.c
 | `include/PipeConfig.h` | `PIPE_SENSOR_TO_GROUND_CM` | `50` | Distance from the sensor face down to the soil surface. Measure it after installing the pipe. Water level = this − measured distance |
 | `include/HCSR04.h` | `HCSR04_CAL_SCALE` / `HCSR04_CAL_OFFSET_CM` | `1` / `0` | Calibration of the filtered distance (two known distances with a ruler) |
 | | `HCSR04_TEMPERATURE_C`, range, warm-up | `30 °C`, 20–450 cm, 500 ms | Sensor constants |
-| `include/Battery.h` | divider, `BATTERY_CAL_*`, OCV table | 1S LiFePO4 | Battery voltage → SoC (5 % lookup table + interpolation). Low 3.20 V, critical 3.00 V, empty 2.80 V |
+| `include/Battery.h` | divider, `BATTERY_CAL_*`, OCV table | 100.4k / 56.7k, 1S LiFePO4 3.2 V 30000 mAh | Battery voltage → SoC (5 % lookup table + interpolation), read once per packet. Low 3.20 V, critical 3.00 V, empty 2.80 V. Calibrate `BATTERY_CAL_*` with a multimeter |
 
 > **Clock:** there is no RTC module yet, so the node's clock starts from the firmware **build time**. It keeps running through deep sleep, but restarts from the build time after a reset or power cut. Timestamps are only right if you upload right after building. The ESP32's sleep clock can also drift by a few percent, so expect the time to wander until a DS3231 RTC is added.
 
@@ -570,6 +578,7 @@ Set in `.env`:
 | `JWT_SECRET`, `INGEST_API_KEY` | New random values |
 | `DEV_LOGIN` | Leave `true` until LINE Login is built (the sign-in page lists every user), but then the whole site **must** be behind the Caddy password in 8.6 |
 | `MQTT_USER`, `MQTT_PASSWORD` | `carboncrops` and a password you choose (used in 8.4 and 8.7) |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web Push keys for the app's notifications (low battery, pump water in). Make a pair once with `docker compose run --rm api python -m app.push generate-keys` and paste both lines. Keep the same pair afterwards: a new pair cancels every phone's subscription |
 
 Never commit `.env`. It is gitignored.
 
@@ -682,6 +691,7 @@ Upload the gateway firmware again. The gateway can now be on any WiFi with inter
 3. **Sensor node registered:** in the app, sign in as FarmerA and add a paddy with the sensor ID (`NODE-0001`; see 6.2).
 4. **Readings saved:** `docker compose logs -f mqtt-bridge` shows `node=1 seq=...: 6/6 new reading(s) saved`. The node sends one packet per hour, so the first one can take up to an hour after it starts.
 5. **Web app:** the paddy's water chart shows the readings.
+6. **Notifications:** in the app, tap the bell in the header and allow notifications. A test notification "Notifications are on." arrives. On iPhone, add the app to the Home Screen first (iOS 16.4+).
 
 With the MQTT login on, the test commands in 6.3 (`mosquitto_pub` / `mosquitto_sub`) also need `-u carboncrops -P '<mqtt-password>'`.
 
@@ -743,7 +753,6 @@ The code is written in English. Text shown to users lives in translation files, 
 - **The carbon credit market**: this prototype measures and verifies the reduction (tCO₂e) only. There are no prices, sales or income (`carboncredit_info.amount_thb` stays empty)
 - **LINE Login** (sign-in is the development account picker) and **sending LINE messages** (notifications are saved with status `pending`)
 - **Changing the sensor of a growing paddy, or adding a second one, in the app** (use the SQL in 6.2)
-- **Battery level from the sensor node**: `Battery.cpp` exists but isn't used yet and the LoRa packet has no battery field, so `devices.battery_pct` is only set through the HTTP endpoint
 - **Real clock and GPS on the sensor node** (build-time clock and fixed coordinates for now)
 - **MQTT over TLS** and a production setup beyond section 8
 - Saving edits while offline (offline mode is read-only for now)

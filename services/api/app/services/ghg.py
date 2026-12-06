@@ -5,18 +5,28 @@
 
 Baseline = continuous flooding (SF_w = 1.00). Project = the water regime the
 IoT sensor data actually shows. The AWD phases are detected from the sensor
-readings (nobody enters them by hand), and a drying period only counts as a
-drainage if the water went down to DRY_LEVEL_CM or below. The final drain
-before harvest is normal practice even in flooded fields, so it doesn't count.
+readings (nobody enters them by hand):
+
+    1. Low-pass filter   the water level is smoothed with a first-order filter
+                         (time constant FILTER_TAU_H), so rain, waves and single
+                         bad echoes don't flip the state.
+    2. Threshold         the smoothed level switches the state with hysteresis:
+                         wet -> dry when it drops below DRY_ENTER_CM,
+                         dry -> wet only when it rises above WET_ENTER_CM.
+    3. Phase duration    each wet/dry stretch becomes a phase with its length.
+                         A drying phase counts as a drainage when it lasted at
+                         least MIN_DRAINAGE_DAYS and the smoothed level reached
+                         DRY_LEVEL_CM. The final drain before harvest is normal
+                         practice even in flooded fields, so it doesn't count.
 
 This is an estimate for farmers and verifiers to look at, not a certified
 T-VER calculation. Swap in the official methodology values before issuing credits.
 """
 
-from collections import defaultdict
-from datetime import date, timedelta
+import math
+from datetime import date, datetime, time, timedelta
 
-METHOD_VERSION = "IPCC-2019-Tier1 v0.2"
+METHOD_VERSION = "IPCC-2019-Tier1 v0.3"
 
 EF_C = 1.22  # kg CH4/ha/day, baseline emission factor for South-East Asia (Table 5.11)
 SF_W = {  # water regime during cultivation (Table 5.12)
@@ -27,92 +37,117 @@ SF_W = {  # water regime during cultivation (Table 5.12)
 SF_P = 1.00  # pre-season water regime: non-flooded < 180 days (Table 5.13)
 GWP_CH4 = 28  # IPCC AR5, the value T-VER uses
 RAI_TO_HA = 0.16
-DRY_LEVEL_CM = -5.0  # water must drop this far below the soil surface
 
-MIN_PHASE_DAYS = 2  # a wet/dry run shorter than this is noise (rain, sensor blip)
-MAX_BRIDGED_GAP_DAYS = 2  # a short sensor outage inside one phase doesn't split it
-FINAL_DRAIN_DAYS = 3  # a drying run that ends this close to harvest is the final drain
+# ---- 1. low-pass filter --------------------------------------------------------
+FILTER_TAU_H = 12.0  # time constant [h]: a step change is ~63 % through after 12 h
+
+# ---- 2. state thresholds (hysteresis) ------------------------------------------
+DRY_ENTER_CM = -2.0  # smoothed level below this: wet -> dry
+WET_ENTER_CM = 1.0   # smoothed level above this: dry -> wet
+
+# ---- 3. phase rules --------------------------------------------------------------
+DRY_LEVEL_CM = -5.0       # a drainage must reach this far below the soil surface
+MIN_DRAINAGE_DAYS = 3.0   # and last at least this long (check against T-VER / IPCC)
+FINAL_DRAIN_DAYS = 3      # a drying phase ending this close to harvest is the final drain
+MAX_GAP_H = 48            # no reading for longer than this = "no_data" phase
 
 
-def _runs(daily, start, last_day):
-    """Consecutive days with the same state: 'wet' (mean >= 0), 'dry' (< 0) or 'gap' (no data)."""
-    runs = []
-    d = start
-    while d <= last_day:
-        levels = daily.get(d)
-        state = "gap" if not levels else ("wet" if sum(levels) / len(levels) >= 0 else "dry")
-        if runs and runs[-1]["state"] == state:
-            runs[-1]["end"] = d
-            runs[-1]["levels"] += levels or []
+def _smooth(level, previous, hours):
+    """One step of a first-order low-pass filter for irregular sampling."""
+    alpha = 1.0 - math.exp(-hours / FILTER_TAU_H)
+    return previous + alpha * (level - previous)
+
+
+def _segments(points, window_start, window_end):
+    """Filter + hysteresis: consecutive 'wet' / 'dry' / 'gap' segments with times and values."""
+    segments = []
+    smoothed = state = None
+    prev_t = window_start
+
+    def add(seg_state, t, raw=None, filtered=None):
+        if segments and segments[-1]["state"] == seg_state and seg_state != "gap":
+            seg = segments[-1]
         else:
-            runs.append({"state": state, "start": d, "end": d, "levels": list(levels or [])})
-        d += timedelta(days=1)
-    return runs
+            seg = {"state": seg_state, "start": t, "last": t, "raw": [], "filtered": []}
+            segments.append(seg)
+        seg["last"] = t
+        if raw is not None:
+            seg["raw"].append(raw)
+            seg["filtered"].append(filtered)
 
-
-def _length(run):
-    return (run["end"] - run["start"]).days + 1
-
-
-def _merge(runs):
-    """Fold short wet/dry blips and short gaps into the surrounding phase."""
-    out = []
-    for run in runs:
-        if out and run["state"] != "gap" and _length(run) < MIN_PHASE_DAYS and out[-1]["state"] != "gap":
-            out[-1]["end"] = run["end"]
-            out[-1]["levels"] += run["levels"]
-            continue
-        if out and out[-1]["state"] == run["state"]:
-            out[-1]["end"] = run["end"]
-            out[-1]["levels"] += run["levels"]
-            continue
-        out.append(run)
-
-    # wet, short gap, wet -> one wet phase (same for dry)
-    i = 1
-    while i < len(out) - 1:
-        gap, before, after = out[i], out[i - 1], out[i + 1]
-        if gap["state"] == "gap" and _length(gap) <= MAX_BRIDGED_GAP_DAYS and before["state"] == after["state"]:
-            before["end"] = after["end"]
-            before["levels"] += after["levels"]
-            del out[i : i + 2]
+    for p in points:
+        t, level = p["t"], p["level"]
+        hours = (t - prev_t).total_seconds() / 3600
+        if smoothed is None or hours > MAX_GAP_H:
+            if hours > MAX_GAP_H:
+                add("gap", prev_t)
+                segments[-1]["last"] = t
+            smoothed = level  # restart the filter after a gap
+            state = "dry" if level < 0 else "wet"
         else:
-            i += 1
-    return out
+            smoothed = _smooth(level, smoothed, hours)
+            if state == "wet" and smoothed < DRY_ENTER_CM:
+                state = "dry"
+            elif state == "dry" and smoothed > WET_ENTER_CM:
+                state = "wet"
+        add(state, t, level, smoothed)
+        prev_t = t
+
+    if (window_end - prev_t).total_seconds() / 3600 > MAX_GAP_H:
+        add("gap", prev_t)
+        segments[-1]["last"] = window_end
+
+    # A phase lasts until the next one starts (no holes in the timeline)
+    for seg, nxt in zip(segments, segments[1:]):
+        seg["end"] = nxt["start"]
+    if segments:
+        segments[-1]["end"] = segments[-1]["last"]
+    return segments
 
 
 def detect_phases(series, start_date, end_date=None, today=None):
     """AWD phases of a crop cycle, worked out from the sensor readings."""
     today = today or date.today()
     last_day = end_date or today
-    daily = defaultdict(list)
-    for p in series:
-        d = p["t"].date()
-        if start_date <= d <= last_day:
-            daily[d].append(p["level"])
+    window_start = datetime.combine(start_date, time.min)
+    window_end = datetime.combine(last_day + timedelta(days=1), time.min)
+    points = sorted(
+        (p for p in series if p.get("level") is not None and window_start <= p["t"] < window_end),
+        key=lambda p: p["t"],
+    )
+    if not points:
+        return []
 
+    segments = _segments(points, window_start, min(window_end, datetime.combine(today, time.max)))
     phases, seen_dry = [], False
-    for run in _merge(_runs(daily, start_date, last_day)):
-        if run["state"] == "dry":
-            near_harvest = end_date is not None and (end_date - run["end"]).days < FINAL_DRAIN_DAYS
+    for i, seg in enumerate(segments):
+        days = round((seg["end"] - seg["start"]).total_seconds() / 86400, 1)
+        min_level = round(min(seg["filtered"]), 1) if seg["filtered"] else None
+        reason = None
+        if seg["state"] == "dry":
+            near_harvest = end_date is not None and (end_date - seg["end"].date()).days < FINAL_DRAIN_DAYS
             phase_type = "final_drain" if near_harvest else "drying"
             seen_dry = True
-        elif run["state"] == "wet":
+            if phase_type == "drying":
+                if days < MIN_DRAINAGE_DAYS:
+                    reason = "too_short"
+                elif min_level is None or min_level > DRY_LEVEL_CM:
+                    reason = "too_shallow"
+        elif seg["state"] == "wet":
             phase_type = "reflood" if seen_dry else "flooded"
         else:
             phase_type = "no_data"
-        levels = run["levels"]
-        min_level = round(min(levels), 1) if levels else None
+        ongoing = end_date is None and i == len(segments) - 1
         phases.append(
             {
                 "phase_type": phase_type,
-                "start_date": run["start"],
-                # still going: the cycle is open and this is the latest phase
-                "end_date": None if end_date is None and run["end"] == today else run["end"],
-                "days": _length(run),
-                "readings": len(levels),
-                "min_level_cm": min_level,
-                "confirmed": phase_type == "drying" and min_level is not None and min_level <= DRY_LEVEL_CM,
+                "start_date": seg["start"].date(),
+                "end_date": None if ongoing else seg["end"].date(),
+                "days": days,
+                "readings": len(seg["raw"]),
+                "min_level_cm": min_level,  # lowest smoothed level
+                "confirmed": phase_type == "drying" and reason is None,
+                "reason": reason,  # why a drying phase doesn't count: too_short / too_shallow
             }
         )
     return phases
@@ -152,6 +187,8 @@ def estimate(planting_date, harvest_date, area_rai, series, today=None):
         "ef_c": EF_C,
         "gwp_ch4": GWP_CH4,
         "dry_level_cm": DRY_LEVEL_CM,
+        "min_drainage_days": MIN_DRAINAGE_DAYS,
+        "filter_tau_h": FILTER_TAU_H,
         "water_regime": regime,
         "sf_w": SF_W[regime],
         "phases": phases,

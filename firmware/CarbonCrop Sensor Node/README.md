@@ -1,6 +1,6 @@
 # CarbonCrop Sensor Node
 
-ESP32 DOIT DevKit V1 + ultrasonic water-level sensor + EBYTE E220-900T22D. Measures the water level every 10 min, reads GPS and sends the 6 samples to the gateway in one LoRa packet (922.125 MHz) every hour, and deep-sleeps in between.
+ESP32 DOIT DevKit V1 + ultrasonic water-level sensor + EBYTE E220-900T22D. Measures the water level every 10 min and, every hour, reads the battery and GPS and sends the 6 samples to the gateway in one LoRa packet (922.125 MHz). Deep-sleeps in between.
 
 ## Measurement sequence
 
@@ -8,14 +8,14 @@ ESP32 DOIT DevKit V1 + ultrasonic water-level sensor + EBYTE E220-900T22D. Measu
 
 ```
 wake 1..5  [Read]         ReadRtc -> UltrasonicOn -> ReadUltrasonic x 10 -> Filter -> Sleep
-wake 6     [ReadGpsLora]  power GPS+LoRa -> PowerSettle -> WaitGps -> ReadRtc -> UltrasonicOn
+wake 6     [ReadGpsLora]  read battery -> power GPS+LoRa -> PowerSettle -> WaitGps -> ReadRtc -> UltrasonicOn
                           -> ReadUltrasonic x 10 -> Filter -> Send -> Sleep
                           one wake every APP_SAMPLE_INTERVAL_MS (10 min), one packet per hour
 ```
 
 | Setting (`AppConfig.h`) | Default | Meaning |
 |---|---|---|
-| `APP_SAMPLES_PER_PACKET` | `6` | Samples per packet (1–10); the last one also reads GPS and sends |
+| `APP_SAMPLES_PER_PACKET` | `6` | Samples per packet (1–6); the last one also reads the battery and GPS and sends |
 | `APP_SAMPLE_INTERVAL_MS` | `600000` (10 min) | Start of one wake to the start of the next. The awake time is subtracted from the deep sleep, so the period does not drift. Must be longer than one ultrasonic measurement (~5 s) |
 | `APP_GPS_TIMEOUT_MS` | `7000` | Longest wait for a GPS fix on the sending wake (raise to ~60 s with a real GPS module) |
 | `APP_ULTRASONIC_READS` | `10` | Single ultrasonic readings per sample |
@@ -60,5 +60,5 @@ Full details: [main README, section 7](../../README.md#7-firmware-sensor-node-an
 
 - **No RTC:** timestamps start from the firmware build time and restart at every reset.
 - **No GPS:** the position is the fixed `NODE_LATITUDE` / `NODE_LONGITUDE`.
-- **Battery:** the reading code exists (`src/Battery.cpp`) but the main loop doesn't use it yet, and the LoRa packet has no battery field.
+- **Battery:** read once per packet (sending wake, before GPS/LoRa power on) and sent as `batteryPct`. Calibrate `BATTERY_CAL_*` in `include/Battery.h` with a multimeter.
 - **LiFePO4 SoC from voltage is approximate:** the curve is so flat that between ~30 % and ~90 % about 2 mV = 1 %. Read at rest and calibrate the ADC (`BATTERY_CAL_*`); for better accuracy a coulomb counter (e.g. INA219) is needed.

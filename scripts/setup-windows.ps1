@@ -150,7 +150,7 @@ foreach ($dir in @($Root, $api)) {
 # ---------------------------------------------------------------- 5. tests
 if (-not $SkipTests) {
     Step 'Running backend tests'
-    Push-Location $api
+    Push-Location (Join-Path $Root 'unit-tests\app')
     try {
         & $venvPython -m pytest -q
         if ($LASTEXITCODE -ne 0) { Warn 'Some tests failed (see above).' } else { Ok 'tests passed' }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 const TOKEN_KEY = 'cc_token'
 
@@ -54,22 +54,54 @@ export async function api(path, { method = 'GET', body, form } = {}) {
   return res.status === 204 ? null : res.json()
 }
 
-/** GET `path` on mount and whenever it changes. Pass null to skip. */
-export function useApi(path) {
+const LIVE_REFRESH_MS = 15_000
+
+/**
+ * GET `path` on mount and whenever it changes. Pass null to skip.
+ * `live: true` keeps the data current without a page reload: it refetches quietly
+ * (no loading state) every LIVE_REFRESH_MS while the tab is visible, when the tab
+ * becomes visible again, and when a push notification arrives (sw.js -> 'cc:refresh').
+ */
+export function useApi(path, { live = false } = {}) {
   const [state, setState] = useState({ data: null, error: null, loading: true })
   const [version, setVersion] = useState(0)
+  const quietRef = useRef(false)
 
   useEffect(() => {
     if (!path) return undefined
     let alive = true
-    setState((s) => ({ ...s, loading: true }))
+    const quiet = quietRef.current
+    quietRef.current = false
+    if (!quiet) setState((s) => ({ ...s, loading: true }))
     api(path)
       .then((data) => alive && setState({ data, error: null, loading: false }))
-      .catch((error) => alive && setState({ data: null, error, loading: false }))
+      .catch((error) => {
+        if (!alive) return
+        // a failed background refresh keeps showing the last data
+        if (quiet) setState((s) => ({ ...s, loading: false }))
+        else setState({ data: null, error, loading: false })
+      })
     return () => {
       alive = false
     }
   }, [path, version])
+
+  useEffect(() => {
+    if (!live || !path) return undefined
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return
+      quietRef.current = true
+      setVersion((v) => v + 1)
+    }
+    const timer = setInterval(refresh, LIVE_REFRESH_MS)
+    window.addEventListener('cc:refresh', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('cc:refresh', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [live, path])
 
   const reload = useCallback(() => setVersion((v) => v + 1), [])
   return { ...state, reload }

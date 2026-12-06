@@ -6,12 +6,12 @@
 //
 //  [OpMode::Read]         ReadRtc ─▶ UltrasonicOn ─▶ ReadUltrasonic ─▶ Filter
 //                           ─▶ Sleep
-//  [OpMode::ReadGpsLora]  PowerSettle ─▶ WaitGps ─▶ (same as Read) ─▶ Send
+//  [OpMode::ReadGpsLora]  (battery) ─▶ PowerSettle ─▶ WaitGps ─▶ (same as Read) ─▶ Send
 //                           ─▶ Sleep
 //  [OpMode::Sleep]        Sleep
 //
 //  Hardware lives in the modules: Power (MOSFETs, deep sleep), Radio (E220),
-//  Gps, Rtc, Ultrasonic, Filter. Timing: AppConfig.h.
+//  Battery, Gps, Rtc, Ultrasonic, Filter. Timing: AppConfig.h.
 // =============================================================================
 #include "App.h"
 
@@ -19,6 +19,7 @@
 #include <esp_timer.h>
 
 #include "AppConfig.h"
+#include "Battery.h"
 #include "CarbonCropPacket.h"
 #include "Gps.h"
 #include "HCSR04.h"
@@ -88,7 +89,23 @@ static void startPacket() {
     rtcPkt        = {};
     rtcPkt.nodeId = NODE_ID;
     rtcPkt.seq    = rtcTxSeq;
+    rtcPkt.batteryPct = ccp::BATTERY_UNKNOWN;
     rtcSampleIdx  = 0;
+}
+
+// Battery percentage for the packet. Read with GPS and LoRa still off, so the
+// cell is at rest (LiFePO4 SoC from voltage needs that).
+static void readBattery() {
+    batteryBegin();
+    BatteryResult b = batteryRead();
+    if (isnan(b.voltage)) {
+        rtcPkt.batteryPct = ccp::BATTERY_UNKNOWN;
+        Serial.println(F("[Battery] read failed"));
+        return;
+    }
+    rtcPkt.batteryPct = (uint8_t)lroundf(constrain(b.percent, 0.0f, 100.0f));
+    Serial.printf("[Battery] %.3f V  %u %%  %s\n", b.voltage, rtcPkt.batteryPct,
+                  batteryStatusName(b.status));
 }
 
 static float waterLevelCm(float distanceCm) {
@@ -204,8 +221,8 @@ static void stepSend() {
     bool sent = radioSend(&rtcPkt, sizeof(rtcPkt));
     digitalWrite(PIN_STATUS_LED, LOW);
 
-    Serial.printf("[Send] node=%u seq=%u  %u samples  %u bytes  %s\n",
-                  rtcPkt.nodeId, rtcPkt.seq, rtcPkt.count,
+    Serial.printf("[Send] node=%u seq=%u  battery %u %%  %u samples  %u bytes  %s\n",
+                  rtcPkt.nodeId, rtcPkt.seq, rtcPkt.batteryPct, rtcPkt.count,
                   (unsigned)sizeof(rtcPkt), sent ? "sent" : "FAILED (AUX timeout)");
 
     rtcTxSeq++;
@@ -254,6 +271,7 @@ void appSetMode(OpMode mode, bool autoCycle) {
 
         case OpMode::ReadGpsLora:
             blink(2);
+            readBattery();
             powerGps(true);
             powerLora(true);
             waitUntilMs = millis() + POWER_SETTLE_MS;

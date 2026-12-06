@@ -75,11 +75,13 @@ def create_paddy(
         name=paddy_name.strip(),
         area=area_rai,
     )
-    # Old readings keep their paddy (sensor_readings.paddy_id); new ones come here
+    # Old readings keep their paddy (sensor_readings.paddy_id); new ones come here.
+    # A reused sensor starts fresh: its alerts are re-armed for the new paddy's owner.
     execute(
         conn,
         """INSERT INTO devices (device_id, paddy_id, installed_at) VALUES (:d, :p, CURDATE())
-           ON DUPLICATE KEY UPDATE paddy_id = :p, installed_at = CURDATE(), battery_pct = NULL""",
+           ON DUPLICATE KEY UPDATE paddy_id = :p, installed_at = CURDATE(), battery_pct = NULL,
+                                   low_battery_alerted = 0, low_water_alerted = 0""",
         d=device_id,
         p=paddy_id,
     )

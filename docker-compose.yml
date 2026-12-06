@@ -25,6 +25,7 @@ services:
       - ./services/database/migrations/004_readings_paddy.sql:/docker-entrypoint-initdb.d/05_readings_paddy.sql:ro
       - ./services/database/migrations/005_planting_activity.sql:/docker-entrypoint-initdb.d/06_planting_activity.sql:ro
       - ./services/database/migrations/006_harvest_amount.sql:/docker-entrypoint-initdb.d/07_harvest_amount.sql:ro
+      - ./services/database/migrations/007_push_notifications.sql:/docker-entrypoint-initdb.d/08_push_notifications.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 5s
@@ -55,6 +56,10 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
       DEV_LOGIN: ${DEV_LOGIN:-true}
       INGEST_API_KEY: ${INGEST_API_KEY:-dev-ingest-key}
+      # Web Push to the PWA (python -m app.push generate-keys)
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.com}
       UPLOAD_DIR: /data/uploads
       CORS_ORIGINS: http://localhost:5173
     ports:
@@ -78,6 +83,10 @@ services:
       DB_USER: ${DB_USER:-carboncrops}
       DB_PASSWORD: ${DB_PASSWORD:-carboncrops}
       DB_NAME: carboncrops
+      # Web Push to the PWA (python -m app.push generate-keys)
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.com}
       MQTT_HOST: mosquitto
       MQTT_PORT: 1883
       # Set both once Mosquitto has a password file (README: Deploying to a VPS)

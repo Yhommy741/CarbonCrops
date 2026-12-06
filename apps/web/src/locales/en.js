@@ -12,6 +12,14 @@ export default {
     cm: 'cm',
     gps: 'GPS',
   },
+  notify: {
+    turnOn: 'Turn on alerts (low battery, pump water in)',
+    turnOff: 'Turn off alerts',
+    push_denied: 'Notifications are blocked. Allow them in the browser settings.',
+    push_not_configured: 'Notifications are not set up on the server yet.',
+    push_no_sw: 'Install or open the built app (not the dev server) to get notifications.',
+    failed: 'Could not turn on notifications.',
+  },
   nav: {
     paddies: 'Paddies',
     carbon: 'Carbon',
@@ -203,6 +211,7 @@ export default {
     dryingMeta: '{days} days · {readings} readings · lowest {level} cm',
     counts: 'Counts',
     tooShallow: 'Not below {level} cm',
+    tooShort: 'Shorter than {days} days',
     gaps: 'No sensor data {ranges}. Any drying in these periods is not counted.',
     afterHarvest: 'When the harvest is recorded, this credit is sent to the verifier automatically.',
   },

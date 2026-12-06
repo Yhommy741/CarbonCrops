@@ -53,6 +53,8 @@ static void printPacket(const ccp::WaterLevelPacket &p) {
     Serial.printf("\n[RX] node=%u seq=%u  %u bytes\n", p.nodeId, p.seq,
                   (unsigned)sizeof(p));
     Serial.printf("  GPS  %.6f, %.6f\n", p.latE6 / 1e6, p.lonE6 / 1e6);
+    if (p.batteryPct == ccp::BATTERY_UNKNOWN) Serial.println(F("  battery unknown"));
+    else                                      Serial.printf("  battery %u %%\n", p.batteryPct);
 
     char ts[24];
     for (uint8_t i = 0; i < p.count; i++) {
@@ -67,13 +69,18 @@ static void printPacket(const ccp::WaterLevelPacket &p) {
 }
 
 // ---- MQTT ----------------------------------------------------------------------
-// {"gw":"GW-01","node":1,"seq":42,"lat":13.736717,"lon":100.523186,"tz":25200,
+// {"gw":"GW-01","node":1,"seq":42,"lat":13.736717,"lon":100.523186,"bat":87,"tz":25200,
 //  "samples":[[1795410000,-61],[1795410001,null],...]}
-// samples = [unix time (UTC), mm]; tz = local UTC offset in seconds (LOCAL_UTC_OFFSET_S)
+// samples = [unix time (UTC), mm]; bat = battery % (null = not read);
+// tz = local UTC offset in seconds (LOCAL_UTC_OFFSET_S)
 static size_t toJson(const ccp::WaterLevelPacket &p, char *buf, size_t len) {
+    char bat[5] = "null";
+    if (p.batteryPct != ccp::BATTERY_UNKNOWN) snprintf(bat, sizeof(bat), "%u", p.batteryPct);
+
     int n = snprintf(buf, len,
-                     "{\"gw\":\"%s\",\"node\":%u,\"seq\":%u,\"lat\":%.6f,\"lon\":%.6f,\"tz\":%ld,\"samples\":[",
-                     GATEWAY_ID, p.nodeId, p.seq, p.latE6 / 1e6, p.lonE6 / 1e6, (long)LOCAL_UTC_OFFSET_S);
+                     "{\"gw\":\"%s\",\"node\":%u,\"seq\":%u,\"lat\":%.6f,\"lon\":%.6f,\"bat\":%s,\"tz\":%ld,\"samples\":[",
+                     GATEWAY_ID, p.nodeId, p.seq, p.latE6 / 1e6, p.lonE6 / 1e6, bat,
+                     (long)LOCAL_UTC_OFFSET_S);
     for (uint8_t i = 0; i < p.count && n > 0 && (size_t)n < len; i++) {
         const ccp::Sample &s = p.samples[i];
         if (s.waterLevelMm == ccp::LEVEL_INVALID)
@@ -170,6 +177,10 @@ static void parseBuffer() {
             outboxPush(pkt);
             digitalWrite(PIN_STATUS_LED, LOW);
             dropBytes(PKT_SIZE);
+        } else if (pkt.version != ccp::VERSION) {
+            Serial.printf("[RX] packet version %u, gateway expects %u - reflash both "
+                          "the node and the gateway\n", pkt.version, ccp::VERSION);
+            dropBytes(1);
         } else {
             Serial.println(F("[RX] bad CRC / header - resyncing"));
             dropBytes(1);   // header was a false match, search again

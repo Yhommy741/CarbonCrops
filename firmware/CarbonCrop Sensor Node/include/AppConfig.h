@@ -13,7 +13,10 @@
 //                      -> deep sleep
 //
 //  N = APP_SAMPLES_PER_PACKET. One wake every APP_SAMPLE_INTERVAL_MS.
-//  With the defaults: one sample every 10 min, one packet every hour.
+//  The sending wake also reads the battery (before GPS and LoRa switch on,
+//  so the cell is at rest) and puts the percentage in the packet.
+//
+//  With the defaults: one sample every 10 min, one packet of 6 every hour.
 // =============================================================================
 #include <Arduino.h>
 #include "CarbonCropPacket.h"
@@ -21,12 +24,12 @@
 #include "HCSR04.h"
 
 // ---- Sampling ---------------------------------------------------------------
-// Samples per packet (1..ccp::MAX_SAMPLES = 10); the last one also sends
+// Samples per packet (1..ccp::MAX_SAMPLES = 6); the last one also sends
 #define APP_SAMPLES_PER_PACKET  6
 
 // Time from the start of one wake to the start of the next [ms].
 // The awake time is subtracted from the deep sleep, so the period stays fixed.
-#define APP_SAMPLE_INTERVAL_MS  (10UL * 60UL * 1000UL)   // 10 min
+#define APP_SAMPLE_INTERVAL_MS  (10UL * 60UL * 1000UL)   // 10 min -> 6 samples/hour
 // #define APP_SAMPLE_INTERVAL_MS  (10UL * 1000UL)       // bench test: 10 s
 
 // Shortest deep sleep, even when a wake took longer than the interval [ms]
@@ -52,7 +55,7 @@
 // ---- Checks -----------------------------------------------------------------
 static_assert(APP_SAMPLES_PER_PACKET >= 1 &&
               APP_SAMPLES_PER_PACKET <= ccp::MAX_SAMPLES,
-              "APP_SAMPLES_PER_PACKET must be 1..10 (one LoRa packet)");
+              "APP_SAMPLES_PER_PACKET must be 1..ccp::MAX_SAMPLES (6, one LoRa packet)");
 
 static_assert(APP_ULTRASONIC_READS >= 1 && APP_ULTRASONIC_READS <= FILTER_MAX_VALUES,
               "APP_ULTRASONIC_READS must be 1..FILTER_MAX_VALUES");
