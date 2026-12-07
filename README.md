@@ -818,7 +818,7 @@ docker compose up -d --build                           # backend
 cd apps/web && npm ci && npm run build && cd ../..    # web app (Caddy serves the new files immediately)
 ```
 
-A new migration file in `services/database/migrations/` isn't applied to an existing database automatically: run it once as in 5.3.
+A new migration file in `services/database/migrations/` isn't applied to an existing database automatically: run it once (8.10 shows how to check which ones are missing).
 
 > The `mysql` commands elsewhere in this README use the local default passwords (`-pcarboncrops`, `-prootpass`). On the VPS, use your `DB_PASSWORD` / `DB_ROOT_PASSWORD` from `.env` instead.
 
@@ -829,6 +829,67 @@ docker compose exec db sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" carboncr
 ```
 
 Uploaded photos are in `services/api/uploads/`; back them up too. Copy both off the VPS (e.g. with `scp` to your PC): a backup kept only on the server is lost with it.
+
+### 8.10 Updating an existing VPS to the current version
+
+For a VPS that was set up with 8.1–8.8 on an older version. Run from `~/CarbonCrops`; the `mysql` commands use the root password from inside the `db` container, so no password needs to be typed.
+
+**1. Back up, then get the new code**
+
+```bash
+cd ~/CarbonCrops
+docker compose exec db sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" carboncrops' > backup-$(date +%F-%H%M).sql
+git status --short          # local changes on the VPS (e.g. mosquitto.conf from 8.4) must be kept
+git pull
+```
+
+**2. Settings in `.env`** (compare with `.env.example`)
+
+- `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` must be set for phone notifications. If they are empty, make a pair **on the VPS** with `docker compose run --rm api python -m app.push generate-keys` and paste both lines. Don't reuse a pair from a laptop, and don't change a pair that is already set (it cancels every phone's subscription).
+- `MQTT_USER` / `MQTT_PASSWORD` stay as set in 8.4; `services/mosquitto/config/passwd` and `allow_anonymous false` in `mosquitto.conf` must still be there.
+
+**3. Database migrations:** see which are missing (1 = applied, 0 = missing):
+
+```bash
+docker compose exec -T db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" carboncrops -t' <<'SQL'
+SELECT
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='carboncrops' AND table_name='activities' AND column_name='fertilizer_formula') AS m002,
+ (SELECT COUNT(*) = 0 FROM information_schema.tables WHERE table_schema='carboncrops' AND table_name='satellite_images') AS m003,
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='carboncrops' AND table_name='sensor_readings' AND column_name='paddy_id') AS m004,
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='carboncrops' AND table_name='activities' AND column_name='activity_type' AND column_type LIKE '%planting%') AS m005,
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='carboncrops' AND table_name='farming_calendars' AND column_name='harvest_kg') AS m006,
+ (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='carboncrops' AND table_name='push_subscriptions') AS m007,
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='carboncrops' AND table_name='power_log' AND column_name='total_mah') AS m008;
+SQL
+```
+
+Run **only the missing ones, in order** (002, 004, 006 and 007 fail if run twice):
+
+```bash
+docker compose exec -T db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" carboncrops' < services/database/migrations/007_push_notifications.sql
+docker compose exec -T db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" carboncrops' < services/database/migrations/008_power_log.sql
+```
+
+If `m008` is 0 but a `power_log` table exists, it has the columns of an earlier test version: drop it first (`DROP TABLE power_log;`, it only holds test data) and run 008 again.
+
+**4. Rebuild the backend and the web app**
+
+```bash
+docker compose up -d --build
+cd apps/web && npm ci && npm run build && cd ../..
+```
+
+**5. Check**
+
+```bash
+docker compose ps                    # db, mosquitto, api, mqtt-bridge: all Up (db healthy)
+docker compose logs --tail 20 mqtt-bridge
+# should say: subscribing to carboncrops/gw/+/water and carboncrops/gw/+/power
+```
+
+Open the site and reload it once (Ctrl+Shift+R): the Dashboard graph fits less than a week of data (time labels), and the bell in the header turns on notifications.
+
+**6. Point the gateway at the VPS:** in `include/Secrets.h` on your PC set `MQTT_HOST` (VPS IP or domain), `MQTT_USER` / `MQTT_PASSWORD` (from `.env`), and the WiFi it will use; `GSHEET_URL` stays. Upload the gateway (7.1). Its monitor shows `[MQTT] connecting to <VPS> ... ok`, and the VPS's `docker compose logs -f mqtt-bridge` shows the power summary every minute and the node's packet every hour.
 
 ## 9. How the app works
 
