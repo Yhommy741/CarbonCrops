@@ -1,12 +1,12 @@
--- Power logger (lab test): the gateway's INA219 measures the sensor node's supply and
--- publishes one summary per period (default 1 h) on carboncrops/gw/<gw>/power.
--- services/api/app/mqtt_bridge.py stores each summary here.
+-- Power logger (lab test): the gateway's INA219 measures the sensor node's supply
+-- (low-pass filtered) and publishes one summary per period (1 min) on
+-- carboncrops/gw/<gw>/power. services/api/app/mqtt_bridge.py stores each one here.
 --
 -- Runs after the schema and the earlier migrations (see docker-compose.yml).
 -- On an existing database, run it once by hand:
 --   docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops < services/database/migrations/008_power_log.sql
 --
--- Export for the report (CSV with a header row):
+-- Export for the report (tab-separated, opens in Excel):
 --   docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops -B -e "SELECT * FROM power_log ORDER BY period_end" > power_log.tsv
 
 CREATE TABLE IF NOT EXISTS `power_log` (
@@ -15,15 +15,9 @@ CREATE TABLE IF NOT EXISTS `power_log` (
   `boot_id` int unsigned NOT NULL COMMENT 'random id per gateway start',
   `period_idx` int unsigned NOT NULL COMMENT 'summary number since that start',
   `period_end` datetime NOT NULL COMMENT 'local time (UTC+7), worked out from age_s',
-  `duration_s` int unsigned NOT NULL,
-  `samples` int unsigned NOT NULL COMMENT 'INA219 readings in the period',
-  `charge_mah` double NOT NULL,
-  `energy_mwh` double NOT NULL,
-  `avg_ma` double NOT NULL,
-  `min_ma` double NOT NULL,
-  `max_ma` double NOT NULL,
-  `avg_v` double NOT NULL,
-  `max_gap_ms` int unsigned NOT NULL COMMENT 'longest time between two readings',
+  `voltage_v` double NOT NULL COMMENT 'filtered supply voltage, average over the period',
+  `current_ma` double NOT NULL COMMENT 'filtered current, average over the period',
+  `total_mah` double NOT NULL COMMENT 'charge since the gateway started (resets on restart)',
   `received_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_power_period` (`gateway_id`, `boot_id`, `period_idx`),

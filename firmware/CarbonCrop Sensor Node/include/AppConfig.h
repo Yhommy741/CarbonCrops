@@ -25,7 +25,7 @@
 //     every 36 s), GPS wait 1 s (usually no fix -> sent with 0, 0), fewer
 //     ultrasonic readings.
 // 0 = field settings below.
-#define APP_BENCH_TEST  1
+#define APP_BENCH_TEST  0
 
 // ---- Sampling ---------------------------------------------------------------
 // Samples per packet (1..ccp::MAX_SAMPLES = 10); the last one also sends

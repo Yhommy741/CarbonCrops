@@ -22,7 +22,7 @@ Full details: [main README, sections 6 and 7](../../README.md#6-sensor-data-gate
 | `include/NetConfig.h` | `GATEWAY_ID` (`GW-01`), MQTT topics, retry interval, outbox size |
 | `include/Secrets.h` | WiFi and broker settings (your copy, not in git) |
 | `include/PinConfig.h` | E220, LED and INA219 pins |
-| `include/PowerLogger.h`, `src/PowerLogger.cpp` | Lab test: INA219 on I2C (SDA 21, SCL 22) measures the sensor node supply and prints CSV `Time_ms,Voltage_V,Current_mA,Power_mW` every 100 ms, and sends one summary (mAh, mWh, min/avg/max mA) per minute over MQTT (`power_log` table) and to Google Sheets (`GSHEET_URL`, from a task on the second core). On in the normal build; without an INA219 the gateway works as usual |
+| `include/PowerLogger.h`, `src/PowerLogger.cpp` | Lab test: INA219 on I2C (SDA 21, SCL 22) measures the sensor node supply and low-pass filters it (50 ms), prints CSV `Time_ms,Voltage_V,Current_mA,Total_mAh` every 100 ms, and sends one summary (voltage, current, total mAh) per minute over MQTT (`power_log` table) and to Google Sheets (`GSHEET_URL`, from a task on the second core). On in the normal build; without an INA219 the gateway works as usual |
 | `tools/power_log_sheet.gs` | Google Apps Script that adds each power summary as a row of a Google Sheet (setup steps at the top of the file) |
 | `include/CarbonCropPacket.h`, `include/LoRaConfig.h` | Packet format and radio channel. **Must match the sensor node's copy** |
 | `include/E220.h` | E220 driver (same file as in the sensor node) |
@@ -32,7 +32,7 @@ Full details: [main README, sections 6 and 7](../../README.md#6-sensor-data-gate
 | Topic | Payload |
 |---|---|
 | `carboncrops/gw/GW-01/water` | `{"gw":"GW-01","node":1,"seq":42,"lat":..,"lon":..,"bat":87,"tz":25200,"samples":[[unix_utc, level_mm or null], ...]}` |
-| `carboncrops/gw/GW-01/power` | `{"gw":"GW-01","boot":..,"idx":3,"dur_s":60,"age_s":2,"n":5999,"mAh":..,"mWh":..,"avg_mA":..,"min_mA":..,"max_mA":..,"avg_V":..,"max_gap_ms":..}` (power logger) |
+| `carboncrops/gw/GW-01/power` | `{"gw":"GW-01","boot":..,"idx":3,"age_s":2,"V":3.301,"mA":1.234,"total_mAh":0.0823}` (power logger) |
 | `carboncrops/gw/GW-01/status` | `online` / `offline` (retained, last will) |
 
 Libraries: [PubSubClient](https://github.com/knolleary/pubsubclient) and Adafruit INA219 (installed automatically by PlatformIO).

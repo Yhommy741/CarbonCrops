@@ -20,30 +20,24 @@ Adafruit_INA219 *ina = nullptr;   // created at the address found on the bus
 bool     enabled      = false;
 uint32_t startMs      = 0;
 uint32_t nextSampleMs = 0;
+uint32_t nextCsvMs    = 0;
 
-// ---- serial CSV row ----
-uint8_t rowCount = 0;
-float   rowV = 0, rowI = 0, rowP = 0;
-
-// ---- current summary period ----
-struct Period {
-    uint32_t startMs;
-    uint32_t n;
-    double   mAs;          // charge [mA*s]
-    double   mWs;          // energy [mW*s]
-    double   sumV;
-    float    minI, maxI;
-    uint32_t maxGapMs;
-};
-Period   cur;
+// ---- low-pass filter + total charge ----
 bool     havePrev = false;
 uint32_t prevUs   = 0;
-float    prevI = 0, prevP = 0;
+float    vF = 0, iF = 0;        // filtered voltage [V] and current [mA]
+double   totalMAs = 0;          // charge since start [mA*s]
+
+// ---- current summary period: time integrals for the averages ----
+uint32_t periodStartMs = 0;
+double   periodVs  = 0;         // [V*s]
+double   periodMAs = 0;         // [mA*s]
+double   periodS   = 0;         // [s]
 
 // ---- finished summaries waiting for MQTT (ring buffer, loop task only) ----
 struct Report {
-    uint32_t idx, endMs, durS, n, maxGapMs;
-    float    mAh, mWh, avgI, minI, maxI, avgV;
+    uint32_t idx, endMs;
+    float    v, mA, totalMAh;
 };
 Report   queue[POWERLOG_QUEUE_SIZE];
 uint16_t qHead = 0, qCount = 0;
@@ -55,13 +49,10 @@ QueueHandle_t sheetQueue = nullptr;
 
 size_t reportJson(const Report &r, char *json, size_t len) {
     int n = snprintf(json, len,
-                     "{\"gw\":\"%s\",\"boot\":%lu,\"idx\":%lu,\"dur_s\":%lu,\"age_s\":%lu,"
-                     "\"n\":%lu,\"mAh\":%.5f,\"mWh\":%.5f,\"avg_mA\":%.4f,\"min_mA\":%.2f,"
-                     "\"max_mA\":%.2f,\"avg_V\":%.3f,\"max_gap_ms\":%lu}",
+                     "{\"gw\":\"%s\",\"boot\":%lu,\"idx\":%lu,\"age_s\":%lu,"
+                     "\"V\":%.3f,\"mA\":%.4f,\"total_mAh\":%.5f}",
                      GATEWAY_ID, (unsigned long)bootId, (unsigned long)r.idx,
-                     (unsigned long)r.durS, (unsigned long)((millis() - r.endMs) / 1000),
-                     (unsigned long)r.n, r.mAh, r.mWh, r.avgI, r.minI, r.maxI, r.avgV,
-                     (unsigned long)r.maxGapMs);
+                     (unsigned long)((millis() - r.endMs) / 1000), r.v, r.mA, r.totalMAh);
     return (n > 0 && (size_t)n < len) ? (size_t)n : 0;
 }
 
@@ -86,7 +77,7 @@ bool postToSheet(const char *json) {
 // Runs on core 0 (loop() is on core 1): the slow HTTPS request never blocks
 // sampling or LoRa. A summary leaves the queue only once it is stored.
 void sheetTask(void *) {
-    char json[320];
+    char json[200];
     Report r;
     for (;;) {
         if (xQueuePeek(sheetQueue, &r, portMAX_DELAY) != pdTRUE) continue;
@@ -104,27 +95,13 @@ void sheetTask(void *) {
     }
 }
 
-void startPeriod(uint32_t nowMs) {
-    cur = {};
-    cur.startMs = nowMs;
-    cur.minI = INFINITY;
-    cur.maxI = -INFINITY;
-}
-
 void closePeriod(uint32_t nowMs) {
     Report r;
     r.idx      = nextIdx++;
     r.endMs    = nowMs;
-    r.durS     = (nowMs - cur.startMs + 500) / 1000;
-    r.n        = cur.n;
-    r.maxGapMs = cur.maxGapMs;
-    r.mAh      = (float)(cur.mAs / 3600.0);
-    r.mWh      = (float)(cur.mWs / 3600.0);
-    double sec = (nowMs - cur.startMs) / 1000.0;
-    r.avgI     = sec > 0 ? (float)(cur.mAs / sec) : 0;
-    r.minI     = cur.n ? cur.minI : 0;
-    r.maxI     = cur.n ? cur.maxI : 0;
-    r.avgV     = cur.n ? (float)(cur.sumV / cur.n) : 0;
+    r.v        = periodS > 0 ? (float)(periodVs / periodS) : vF;
+    r.mA       = periodS > 0 ? (float)(periodMAs / periodS) : iF;
+    r.totalMAh = (float)(totalMAs / 3600.0);
 
     if (qCount == POWERLOG_QUEUE_SIZE) {   // full: drop the oldest
         qHead = (qHead + 1) % POWERLOG_QUEUE_SIZE;
@@ -141,11 +118,10 @@ void closePeriod(uint32_t nowMs) {
         Serial.println(F("[PWR] Google Sheets queue full, oldest dropped"));
     }
 
-    Serial.printf("[PWR] summary #%lu: %lu s  %.4f mAh  %.4f mWh  avg %.3f mA  "
-                  "min %.2f  max %.2f mA  %lu readings, longest gap %lu ms\n",
-                  (unsigned long)r.idx, (unsigned long)r.durS, r.mAh, r.mWh, r.avgI,
-                  r.minI, r.maxI, (unsigned long)r.n, (unsigned long)r.maxGapMs);
-    startPeriod(nowMs);
+    Serial.printf("[PWR] summary #%lu: %.3f V  %.3f mA  total %.4f mAh\n",
+                  (unsigned long)r.idx, r.v, r.mA, r.totalMAh);
+    periodStartMs = nowMs;
+    periodVs = periodMAs = periodS = 0;
 }
 }  // namespace
 
@@ -156,8 +132,7 @@ bool begin() {
 
     // Scan the I2C bus: shows in the log whether the wiring works at all
     uint8_t found = 0, inaAddr = 0;
-    Serial.print(F("[PWR] I2C scan (SDA " ));
-    Serial.printf("%d, SCL %d):", PIN_INA219_SDA, PIN_INA219_SCL);
+    Serial.printf("[PWR] I2C scan (SDA %d, SCL %d):", PIN_INA219_SDA, PIN_INA219_SCL);
     for (uint8_t a = 0x08; a < 0x78; a++) {
         Wire.beginTransmission(a);
         if (Wire.endTransmission() != 0) continue;
@@ -192,12 +167,11 @@ bool begin() {
             sheet = false;
         }
     }
-    Serial.printf("[PWR] logging: CSV every %u ms, summary every %u s over MQTT%s\n",
-                  POWERLOG_SAMPLE_MS * POWERLOG_SAMPLES_PER_ROW, POWERLOG_REPORT_S,
+    Serial.printf("[PWR] logging: low-pass %u ms, CSV every %u ms, summary every %u s over MQTT%s\n",
+                  POWERLOG_LPF_TAU_MS, POWERLOG_CSV_MS, POWERLOG_REPORT_S,
                   sheet ? " + Google Sheets" : "");
-    Serial.println(F("Time_ms,Voltage_V,Current_mA,Power_mW"));
-    startMs = nextSampleMs = millis();
-    startPeriod(startMs);
+    Serial.println(F("Time_ms,Voltage_V,Current_mA,Total_mAh"));
+    startMs = nextSampleMs = nextCsvMs = periodStartMs = millis();
     enabled = true;
     return true;
 }
@@ -214,38 +188,38 @@ void update() {
 
     float v = ina->getBusVoltage_V();
     float i = ina->getCurrent_mA();
-    float p = ina->getPower_mW();
     uint32_t us = micros();
 
-    // ---- summary: trapezoid between this reading and the previous one ----
-    if (havePrev) {
-        uint32_t dtUs = us - prevUs;               // wraps correctly
-        double dt = dtUs / 1e6;
-        cur.mAs += 0.5 * (prevI + i) * dt;
-        cur.mWs += 0.5 * (prevP + p) * dt;
-        uint32_t gapMs = (dtUs + 500) / 1000;
-        if (gapMs > cur.maxGapMs) cur.maxGapMs = gapMs;
+    if (!havePrev) {                 // first reading starts the filter
+        vF = v;
+        iF = i;
+        havePrev = true;
+        prevUs = us;
+        return;
     }
-    havePrev = true;
-    prevUs = us;
-    prevI = i;
-    prevP = p;
-    cur.n++;
-    cur.sumV += v;
-    if (i < cur.minI) cur.minI = i;
-    if (i > cur.maxI) cur.maxI = i;
 
-    if (now - cur.startMs >= (uint32_t)POWERLOG_REPORT_S * 1000UL) closePeriod(now);
+    // First-order low-pass with the real time step: alpha = dt / (tau + dt)
+    double dt   = (uint32_t)(us - prevUs) / 1e6;   // [s], wraps correctly
+    prevUs      = us;
+    float alpha = (float)(dt / (POWERLOG_LPF_TAU_MS / 1000.0 + dt));
+    float iPrev = iF, vPrev = vF;
+    vF += alpha * (v - vF);
+    iF += alpha * (i - iF);
 
-    // ---- serial CSV row ----
-    rowV += v;
-    rowI += i;
-    rowP += p;
-    if (++rowCount < POWERLOG_SAMPLES_PER_ROW) return;
-    Serial.printf("%lu,%.3f,%.2f,%.2f\n", (unsigned long)(now - startMs),
-                  rowV / rowCount, rowI / rowCount, rowP / rowCount);
-    rowCount = 0;
-    rowV = rowI = rowP = 0;
+    // Integrals of the filtered signals (trapezoid)
+    double dQ = 0.5 * (iPrev + iF) * dt;
+    totalMAs  += dQ;
+    periodMAs += dQ;
+    periodVs  += 0.5 * (vPrev + vF) * dt;
+    periodS   += dt;
+
+    if (now - periodStartMs >= (uint32_t)POWERLOG_REPORT_S * 1000UL) closePeriod(now);
+
+    if ((int32_t)(now - nextCsvMs) >= 0) {
+        nextCsvMs = now + POWERLOG_CSV_MS;
+        Serial.printf("%lu,%.3f,%.2f,%.5f\n", (unsigned long)(now - startMs), vF, iF,
+                      totalMAs / 3600.0);
+    }
 }
 
 bool nextReport(char *json, size_t len) {

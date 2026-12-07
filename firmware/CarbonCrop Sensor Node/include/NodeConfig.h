@@ -17,7 +17,7 @@
 // local time when you pressed Upload, ~20-30 s early). Use it once when the
 // DS3231 is wrong and there is no GPS fix: upload with 1, let it start once,
 // then upload again with 0 (with 1, every reset would set it back to the build time).
-#define RTC_SET_FROM_BUILD_TIME  1
+#define RTC_SET_FROM_BUILD_TIME  0
 
 // ---- Dummy data (LoRa link test) -------------------------------------------------
 // true: skip the ultrasonic sensor and send these fixed water levels (one per

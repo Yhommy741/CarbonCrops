@@ -574,19 +574,19 @@ The gateway can measure how much power the sensor node uses, while it keeps rece
 
 The gateway GND, the INA219 GND and the node's power source **−** must be connected together.
 
-**What it does:** reads voltage and current every **10 ms** (range 2 A, 0.1 mA resolution) and
+**What it does:** reads voltage and current every **10 ms** (range 2 A, 0.1 mA resolution), then
 
-- prints a CSV row `Time_ms,Voltage_V,Current_mA,Power_mW` every 100 ms on the serial monitor;
-- adds up the charge and energy (trapezoid over the real time between readings), and every **minute** sends one summary over MQTT (`carboncrops/gw/GW-01/power` → table `power_log`) and to **Google Sheets**. The Google upload runs on the ESP32's second core, so measuring and LoRa never wait for it. Summaries wait in memory (up to 6 hours) while WiFi or the internet is down.
+1. **Low-pass filter:** first order, time constant `POWERLOG_LPF_TAU_MS` = 50 ms (cut-off ~3 Hz), on voltage and current. It removes the INA219's reading noise but keeps the node's wake and LoRa send pulses (hundreds of ms).
+2. **Total charge:** adds up the filtered current over the real time between readings (trapezoid) into the charge since the gateway started. A first-order filter keeps the area under the curve, so the total is the same as without the filter.
+3. Prints a CSV row `Time_ms,Voltage_V,Current_mA,Total_mAh` every 100 ms on the serial monitor.
+4. Every **minute** sends one summary over MQTT (`carboncrops/gw/GW-01/power` → table `power_log`) and to **Google Sheets**. The Google upload runs on the ESP32's second core, so measuring and LoRa never wait for it. Summaries wait in memory (up to 6 hours) while WiFi or the internet is down.
 
-| Column | Meaning |
+| Column (database / sheet) | Meaning |
 |---|---|
-| `period_end` | When the minute ended (Thai time; worked out from how long the summary waited on the gateway) |
-| `charge_mah` | **Charge the node used** in that minute: add them up for the total |
-| `energy_mwh` | Energy in that minute |
-| `avg_ma` / `min_ma` / `max_ma` | Average current / lowest (deep sleep) / highest (peak, e.g. LoRa send) |
-| `avg_v` | Supply voltage |
-| `samples`, `max_gap_ms` | Readings in the minute (~6000) and the longest gap between two (normally ~10–15 ms; much larger = readings missed) |
+| `period_end` / `time` | When the minute ended (Thai time; worked out from how long the summary waited on the gateway) |
+| `voltage_v` / `voltage_V` | Supply voltage, filtered, average over the minute |
+| `current_ma` / `current_mA` | Current, filtered, average over the minute |
+| `total_mah` / `total_mAh` | **Charge the node has used since the gateway started**. It restarts from 0 when the gateway restarts (a new `boot_id`) |
 
 The summary length is `POWERLOG_REPORT_S` (60 s, set in the gateway's `platformio.ini`).
 
@@ -595,9 +595,11 @@ The summary length is `POWERLOG_REPORT_S` (60 s, set in the gateway's `platformi
 ```
 [PWR] I2C scan (SDA 21, SCL 22): 0x40
 [PWR] INA219 found at 0x40
-[PWR] logging: CSV every 100 ms, summary every 60 s over MQTT + Google Sheets
+[PWR] logging: low-pass 50 ms, CSV every 100 ms, summary every 60 s over MQTT + Google Sheets
+Time_ms,Voltage_V,Current_mA,Total_mAh
+100,3.301,0.05,0.00000
 ...
-[PWR] summary #0: 60 s  0.0206 mAh  0.0680 mWh  avg 1.234 mA  min 0.05  max 131.20 mA  5999 readings, longest gap 15 ms
+[PWR] summary #0: 3.301 V  1.234 mA  total 0.0206 mAh
 [MQTT] power summary published
 [PWR] summary #0 sent to Google Sheets (0 waiting)
 ```
@@ -612,13 +614,13 @@ The summary length is `POWERLOG_REPORT_S` (60 s, set in the gateway's `platformi
 4. Open the URL in a browser: it should answer `{"ok":true,"sheet":"power_log","rows":0}`.
 5. Put the URL in the gateway's `include/Secrets.h` as `GSHEET_URL` and upload the gateway.
 
-Rows appear in the **power_log** tab, one per minute (about 4,300 for 3 days). A summary sent twice is stored once. Anyone with the URL can add rows: keep it private, and archive the deployment after the test (**Deploy → Manage deployments**). After changing the script, deploy a **new version** (same URL), or the old code keeps running.
+Rows appear in the **power_log** tab, one per minute (about 4,300 for 3 days): `time | voltage_V | current_mA | total_mAh | key`. A summary sent twice is stored once (`key`). Anyone with the URL can add rows: keep it private, and archive the deployment after the test (**Deploy → Manage deployments**). After changing the script, deploy a **new version** (same URL), or the old code keeps running.
 
 **Monitor it:**
 
 ```bash
-docker compose logs -f mqtt-bridge     # one "gw=GW-01 power #N (60 s, ...): ... mAh" line per minute
-docker compose exec db mysql -ucarboncrops -pcarboncrops carboncrops -e "SELECT COUNT(*) AS minutes, SUM(charge_mah) AS total_mAh, SUM(energy_mwh) AS total_mWh, MIN(min_ma) AS sleep_mA, MAX(max_ma) AS peak_mA FROM power_log"
+docker compose logs -f mqtt-bridge     # one "gw=GW-01 power #N (ended ...): 3.301 V, 1.234 mA, total 0.0206 mAh" line per minute
+docker compose exec db mysql -ucarboncrops -pcarboncrops carboncrops -e "SELECT period_end, voltage_v, current_ma, total_mah FROM power_log ORDER BY period_end DESC LIMIT 10"
 # export for the report (tab-separated, opens in Excel)
 docker compose exec -T db mysql -ucarboncrops -pcarboncrops carboncrops -B -e "SELECT * FROM power_log ORDER BY period_end" > power_log.tsv
 ```

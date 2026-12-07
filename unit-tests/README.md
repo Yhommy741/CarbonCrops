@@ -61,7 +61,7 @@ Supporting tests:
 |---|---|
 | `app/test_ghg.py` | AWD phase detection: low-pass filter, wet/dry thresholds (hysteresis), phase length, final drain, sensor gaps |
 | `app/test_mqtt_bridge.py` | Gateway JSON → readings: local time, battery on the last reading only |
-| `app/test_power_log.py` | Power logger summary → `power_log` row: every field kept, end time from `age_s`, bad summaries rejected, power topic routed apart from water |
+| `app/test_power_log.py` | Power logger summary (voltage, current, total mAh) → `power_log` row: every field kept, end time from `age_s`, missing or bad fields rejected, power topic routed apart from water |
 | `firmware/test_packet` | LoRa packet: 56 bytes (6 samples), CRC16, any corrupted byte rejected, battery / version / count checks |
 | `firmware/test_filter` | Water level filter: mean, median, trimmed mean, missing echoes, too few readings |
 | `firmware/test_battery` | Divider 100.4k / 56.7k, voltage → % (3.20 V = 100 %, 2.50 V = 0 %), status levels (fake ADC) |

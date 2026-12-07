@@ -19,11 +19,12 @@ enter it in the app); 0, 0 means "no GPS fix" and is ignored.
 
 Topic:   carboncrops/gw/<gateway_id>/power   (gateway built with env:powerlog, lab test)
 Payload (one summary of the sensor node's supply, measured by the gateway's INA219):
-    {"gw": "GW-01", "boot": 123456, "idx": 3, "dur_s": 3600, "age_s": 12, "n": 359990,
-     "mAh": 1.234, "mWh": 4.567, "avg_mA": 1.234, "min_mA": 0.05, "max_mA": 131.2,
-     "avg_V": 3.301, "max_gap_ms": 15}
-    Stored in `power_log`; the period's end time = time received - age_s (the gateway
-    has no clock). A summary sent twice (same gw, boot, idx) is stored once.
+    {"gw": "GW-01", "boot": 123456, "idx": 3, "age_s": 2, "V": 3.301, "mA": 1.234,
+     "total_mAh": 0.0823}
+    V, mA = low-pass filtered voltage and current, averaged over the period (1 min);
+    total_mAh = charge since the gateway started. Stored in `power_log`; the period's
+    end time = time received - age_s (the gateway has no clock). A summary sent twice
+    (same gw, boot, idx) is stored once.
 """
 
 import json
@@ -113,18 +114,10 @@ def parse_power(payload: bytes, received: datetime):
         "boot": int(msg["boot"]),
         "idx": int(msg["idx"]),
         "end": (received - timedelta(seconds=age_s)).replace(microsecond=0),
-        "dur": int(msg["dur_s"]),
-        "n": int(msg["n"]),
-        "mah": float(msg["mAh"]),
-        "mwh": float(msg["mWh"]),
-        "avg_ma": float(msg["avg_mA"]),
-        "min_ma": float(msg["min_mA"]),
-        "max_ma": float(msg["max_mA"]),
-        "avg_v": float(msg["avg_V"]),
-        "gap": int(msg.get("max_gap_ms", 0)),
+        "v": float(msg["V"]),
+        "ma": float(msg["mA"]),
+        "total": float(msg["total_mAh"]),
     }
-    if row["dur"] <= 0 or row["n"] < 0:
-        raise ValueError(f"bad period: dur_s={row['dur']} n={row['n']}")
     return row
 
 
@@ -133,10 +126,8 @@ def store_power(conn, row):
     result = execute(
         conn,
         """INSERT IGNORE INTO power_log
-             (gateway_id, boot_id, period_idx, period_end, duration_s, samples, charge_mah,
-              energy_mwh, avg_ma, min_ma, max_ma, avg_v, max_gap_ms)
-           VALUES (:gw, :boot, :idx, :end, :dur, :n, :mah, :mwh, :avg_ma, :min_ma, :max_ma,
-                   :avg_v, :gap)""",
+             (gateway_id, boot_id, period_idx, period_end, voltage_v, current_ma, total_mah)
+           VALUES (:gw, :boot, :idx, :end, :v, :ma, :total)""",
         **row,
     )
     return result.rowcount == 1
@@ -155,9 +146,9 @@ def on_power_message(message):
         log.exception("could not save power summary from %s", row["gw"])
         return
     log.info(
-        "gw=%s power #%s (%s s, ended %s): %.3f mAh, %.3f mWh, avg %.3f mA, max %.1f mA%s",
-        row["gw"], row["idx"], row["dur"], row["end"], row["mah"], row["mwh"], row["avg_ma"],
-        row["max_ma"], "" if new else " (already stored)",
+        "gw=%s power #%s (ended %s): %.3f V, %.3f mA, total %.4f mAh%s",
+        row["gw"], row["idx"], row["end"], row["v"], row["ma"], row["total"],
+        "" if new else " (already stored)",
     )
 
 

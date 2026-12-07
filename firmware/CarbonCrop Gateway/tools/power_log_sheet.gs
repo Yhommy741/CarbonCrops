@@ -1,11 +1,13 @@
 /**
  * CarbonCrop power logger -> Google Sheets (Apps Script web app)
  *
- * The gateway (power logger, PowerLogger.h) POSTs one JSON summary per period (default 1 min):
- *   {"gw":"GW-01","boot":123456,"idx":3,"dur_s":60,"age_s":2,"n":5999,
- *    "mAh":0.0206,"mWh":0.068,"avg_mA":1.234,"min_mA":0.05,"max_mA":131.2,
- *    "avg_V":3.301,"max_gap_ms":15}
- * and this script appends it as one row of the "power_log" sheet.
+ * The gateway (power logger, PowerLogger.h) POSTs one JSON summary per minute:
+ *   {"gw":"GW-01","boot":123456,"idx":3,"age_s":2,"V":3.301,"mA":1.234,"total_mAh":0.0823}
+ *   V, mA     = low-pass filtered voltage and current, averaged over the minute
+ *   total_mAh = charge the sensor node used since the gateway started
+ * and this script appends it as one row of the "power_log" sheet:
+ *   time | voltage_V | current_mA | total_mAh | key
+ * (key = gateway-boot-idx, used to store a resent summary only once).
  *
  * Setup:
  *   1. Create a Google Sheet. File -> Settings -> Time zone: (GMT+07:00) Bangkok.
@@ -20,11 +22,7 @@
  */
 
 const SHEET_NAME = 'power_log';
-const HEADER = [
-  'period_end', 'gateway', 'boot', 'idx', 'duration_s', 'samples',
-  'charge_mAh', 'energy_mWh', 'avg_mA', 'min_mA', 'max_mA', 'avg_V',
-  'max_gap_ms', 'received_at', 'key',
-];
+const HEADER = ['time', 'voltage_V', 'current_mA', 'total_mAh', 'key'];
 const DUPLICATE_CHECK_ROWS = 200;   // a resend is looked for in the last rows only
 
 function doPost(e) {
@@ -32,7 +30,7 @@ function doPost(e) {
   lock.waitLock(20000);
   try {
     const d = JSON.parse(e.postData.contents);
-    const required = ['gw', 'boot', 'idx', 'dur_s', 'n', 'mAh', 'mWh', 'avg_mA', 'min_mA', 'max_mA', 'avg_V'];
+    const required = ['gw', 'boot', 'idx', 'V', 'mA', 'total_mAh'];
     const missing = required.filter((k) => d[k] === undefined || d[k] === null);
     if (missing.length) return reply({ ok: false, error: 'missing ' + missing.join(', ') });
 
@@ -47,13 +45,9 @@ function doPost(e) {
       if (keys.indexOf(key) !== -1) return reply({ ok: true, duplicate: true });
     }
 
-    // The gateway has no clock: the period ended age_s seconds before it was sent
-    const now = new Date();
-    const end = new Date(now.getTime() - (Number(d.age_s) || 0) * 1000);
-    sheet.appendRow([
-      end, d.gw, d.boot, d.idx, d.dur_s, d.n, d.mAh, d.mWh, d.avg_mA, d.min_mA,
-      d.max_mA, d.avg_V, d.max_gap_ms, now, key,
-    ]);
+    // The gateway has no clock: the minute ended age_s seconds before it was sent
+    const end = new Date(Date.now() - (Number(d.age_s) || 0) * 1000);
+    sheet.appendRow([end, d.V, d.mA, d.total_mAh, key]);
     return reply({ ok: true });
   } catch (err) {
     return reply({ ok: false, error: String(err) });
@@ -75,7 +69,6 @@ function getSheet() {
     sheet.appendRow(HEADER);
     sheet.setFrozenRows(1);
     sheet.getRange('A:A').setNumberFormat('yyyy-mm-dd hh:mm:ss');
-    sheet.getRange('N:N').setNumberFormat('yyyy-mm-dd hh:mm:ss');
   }
   return sheet;
 }
